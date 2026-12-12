@@ -213,6 +213,12 @@ if(BUILD_TESTING_INTERNAL OR BUILD_TESTING)
   add_test(NAME TestSDLBitmapRenderer COMMAND ${TESTING_OUTPUT_DIRECTORY}/TestSDLBitmapRenderer)
   set_property(TARGET TestSDLBitmapRenderer PROPERTY FOLDER "FreeRDP/Client/Test")
 
+  add_executable(TestSDLRendererGeometry test/TestSDLRendererGeometry.cpp)
+  target_link_libraries(TestSDLRendererGeometry PRIVATE freerdp-client SDL3::Headers)
+  set_target_properties(TestSDLRendererGeometry PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${TESTING_OUTPUT_DIRECTORY}")
+  add_test(NAME TestSDLRendererGeometry COMMAND ${TESTING_OUTPUT_DIRECTORY}/TestSDLRendererGeometry)
+  set_property(TARGET TestSDLRendererGeometry PROPERTY FOLDER "FreeRDP/Client/Test")
+
   add_executable(TestSDLDisplayOffsets test/TestSDLDisplayOffsets.cpp)
   target_link_libraries(TestSDLDisplayOffsets PRIVATE freerdp SDL3::Headers)
   set_target_properties(TestSDLDisplayOffsets PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${TESTING_OUTPUT_DIRECTORY}")
