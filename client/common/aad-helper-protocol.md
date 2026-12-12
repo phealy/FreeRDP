@@ -23,10 +23,12 @@ exist today:
   than fails) if the helper doesn't answer the initial `hello` handshake at all, since that means
   the environment can't run Qt WebEngine rather than that the helper is broken.
 
-A helper has no OAuth-specific knowledge. It is handed a URL to display in a browser widget and a
-`redirect_uri` prefix to watch for, and it reports back whatever URI the browser eventually
+A browser-only helper has no OAuth-specific knowledge. It is handed a URL to display in a browser
+widget and a `redirect_uri` prefix to watch for, and it reports back whatever URI the browser eventually
 navigated to (or an error). All OAuth semantics — building the authorize URL, extracting the code,
 exchanging it for a token — stay client-side in `client/common/client.c`.
+Optionally, a helper can advertise `acquire_token` to obtain a session-host token directly
+instead of navigating. Browser-only helpers need no changes.
 
 ## Transport
 
@@ -72,6 +74,39 @@ Response:
 `aad_auth_helper_start()` treats any response containing a `result` object as success; the
 `protocol_version`/`helper` fields are informational only today (not version-checked). `helper`
 identifies the implementation, e.g. `freerdp-qt-aad-helper/1.0` for the Qt-based one.
+
+### `acquire_token` (optional)
+
+A helper opts in by adding `"capabilities":{"acquire_token":true}` to its `hello` result.
+Absent, false, or non-boolean capability values preserve the existing browser-only behavior.
+No protocol-version change or public C API addition is required.
+
+For session-host AAD authentication, FreeRDP then sends:
+
+```json
+{"jsonrpc":"2.0","id":2,"method":"acquire_token",
+ "params":{"scope":"<encoded session-host scope>","req_cnf":"<encoded key confirmation>",
+           "timeout_ms":120000}}
+```
+
+The scope and key confirmation are opaque strings and must be used unchanged. A successful
+response must echo both and contain a nonempty access token:
+
+```json
+{"jsonrpc":"2.0","id":2,"result":{"scope":"<same scope>","req_cnf":"<same key confirmation>",
+                              "access_token":"<token>"}}
+```
+
+This request is only for session-host tokens, not gateway tokens. Account selection and
+credential storage belong to the helper's authentication backend. Do not send refresh
+credentials, access tokens, or authorization codes through argv, environment variables,
+stdio, or `log` notifications.
+
+An unavailable credential is returned as a JSON-RPC error; FreeRDP then tries the existing
+`navigate` flow. `"error":{"code":1,"message":"user_cancelled"}` explicitly aborts authentication
+without browser or terminal fallback. A broken transport or 120-second deadline terminates
+the helper before the normal client fallback can run; stale responses cannot be reused.
+Token requests and responses are bounded to 65,536 bytes including the response newline.
 
 ### `navigate`
 

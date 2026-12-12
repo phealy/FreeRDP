@@ -3353,6 +3353,8 @@ BOOL client_failsafe_get_access_token(freerdp* instance, AccessTokenType tokenTy
 		if (rc)
 			return rc;
 	}
+	if (freerdp_shall_disconnect_context(instance->context))
+		return FALSE;
 	{
 		va_list ap = WINPR_C_ARRAY_INIT;
 		va_start(ap, count);
