@@ -32,7 +32,7 @@ int main()
 		}
 		const SDL_FRect dst{ 0, 0, 32, 32 };
 		const std::vector<SDL_FRect> clip{ { 0, 0, 16, 32 } };
-		rc = window.renderer() && window.fill(0, 0, 255) &&
+		rc = window.renderer() && window.fill(Uint8{ 0 }, 0, 255) &&
 		     window.setVideoOverlay(1, pixels.data(), 16, 4, 4, dst, clip, true, true);
 		window.updateSurface();
 		rc = pixel(window.renderer(), 4, 2, 0, 0, 255) && rc;
