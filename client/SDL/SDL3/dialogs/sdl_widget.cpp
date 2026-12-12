@@ -151,13 +151,6 @@ std::shared_ptr<SDL_Texture> SdlWidget::render_text(const std::string& text, SDL
 	return texture;
 }
 
-static float scale(float dw, float dh)
-{
-	const auto scale = dh / dw;
-	const auto dr = dh * scale;
-	return dr;
-}
-
 std::shared_ptr<SDL_Texture> SdlWidget::render_text_wrapped(const std::string& text,
                                                             SDL_Color fgcolor, SDL_FRect& src,
                                                             SDL_FRect& dst) const
@@ -185,16 +178,14 @@ std::shared_ptr<SDL_Texture> SdlWidget::render_text_wrapped(const std::string& t
 		return nullptr;
 	}
 
-	/* Do some magic:
-	 * - Add padding before and after text
-	 * - if text is too long only show the last elements
-	 * - if text is too short only update used space
-	 */
 	dst = _rect;
 	dst.x += hpadding;
 	dst.w -= 2 * hpadding;
-	auto dh = scale(src.w, src.h);
-	dst.h = std::min<float>(dh, dst.h);
+	if ((dst.w <= 0) || (dst.h <= 0))
+		return nullptr;
+	const auto factor = std::min(dst.w / src.w, dst.h / src.h);
+	dst.w = src.w * factor;
+	dst.h = src.h * factor;
 
 	return texture;
 }
