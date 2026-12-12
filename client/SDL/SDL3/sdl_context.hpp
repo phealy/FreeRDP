@@ -142,7 +142,7 @@ class SdlContext
 	/* rdpContext::bitmapRenderService's renderers (sdl_render_service.cpp), any thread */
 	[[nodiscard]] Uint64 rendererAdd(UINT64 mappingId, IWTSBitmapRendererCallback* callback);
 	[[nodiscard]] bool rendererFrame(Uint64 id, const BYTE* data, UINT32 width, UINT32 height,
-	                                 LONG stride);
+	                                 LONG stride, bool alpha = false);
 	void rendererRemove(Uint64 id);
 
 	[[nodiscard]] bool updateWindowList();
@@ -334,6 +334,7 @@ class SdlContext
 		int width = 0;
 		int height = 0;
 		bool dirty = false;
+		bool alpha = false;
 		IWTSBitmapRendererCallback* callback = nullptr; /* a reference */
 		SDL_Rect target{};                              /* last OnTargetSizeChanged */
 	};

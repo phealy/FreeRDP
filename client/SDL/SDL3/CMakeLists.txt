@@ -202,6 +202,14 @@ installwithrpath(TARGETS ${MODULE_NAME} DESTINATION ${CMAKE_INSTALL_BINDIR} COMP
 install_freerdp_desktop("${MODULE_NAME}" "${SDL_CLIENT_UUID}")
 
 if(BUILD_TESTING_INTERNAL OR BUILD_TESTING)
+  add_executable(TestSDLVideoOverlay test/TestSDLVideoOverlay.cpp sdl_window.cpp
+                 sdl_utils.cpp sdl_overlay.cpp sdl_overlay_model.cpp)
+  target_link_libraries(TestSDLVideoOverlay PRIVATE ${LIBS})
+  set_target_properties(TestSDLVideoOverlay PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${TESTING_OUTPUT_DIRECTORY}")
+  add_test(NAME TestSDLVideoOverlay COMMAND ${TESTING_OUTPUT_DIRECTORY}/TestSDLVideoOverlay)
+  set_tests_properties(TestSDLVideoOverlay PROPERTIES ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_RENDER_DRIVER=software")
+  set_property(TARGET TestSDLVideoOverlay PROPERTY FOLDER "FreeRDP/Client/Test")
+
   add_executable(TestSDLRendererGeometry test/TestSDLRendererGeometry.cpp)
   target_link_libraries(TestSDLRendererGeometry PRIVATE freerdp-client SDL3::Headers)
   set_target_properties(TestSDLRendererGeometry PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${TESTING_OUTPUT_DIRECTORY}")
