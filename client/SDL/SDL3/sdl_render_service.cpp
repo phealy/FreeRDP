@@ -137,9 +137,13 @@ namespace
 		                              LONG cbStride, DWORD cbImageBuffer,
 		                              BYTE* pImageBuffer) override
 		{
-			/* BGRA only (GUID_NULL) */
 			static const GUID guid_null = {};
-			if (!winpr_com_guid_equal(&imageFormat, &guid_null))
+			/* Media Foundation ARGB32 uses BGRA bytes with meaningful alpha. */
+			static const GUID argb32 = {
+				0x00000015, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71 }
+			};
+			const bool alpha = winpr_com_guid_equal(&imageFormat, &argb32);
+			if (!alpha && !winpr_com_guid_equal(&imageFormat, &guid_null))
 				return E_INVALIDARG;
 			if (!pImageBuffer || (dwWidth == 0) || (dwHeight == 0) || (dwWidth > 16384) ||
 			    (dwHeight > 16384) || (cbStride < static_cast<LONG>(dwWidth * 4)) ||
@@ -152,7 +156,7 @@ namespace
 			    {
 				    if (_removed)
 					    return;
-				    if (sdl.rendererFrame(_id, pImageBuffer, dwWidth, dwHeight, cbStride))
+				    if (sdl.rendererFrame(_id, pImageBuffer, dwWidth, dwHeight, cbStride, alpha))
 				    {
 					    _stats.dwFramesDelivered++;
 					    hr = S_OK;
