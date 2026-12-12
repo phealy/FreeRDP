@@ -18,12 +18,18 @@ set(${MODULE_PREFIX}_TESTS
 if(BUILD_TESTING_INTERNAL)
   list(APPEND ${MODULE_PREFIX}_TESTS TestClientTouch.c)
 endif()
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND WITH_AAD)
+  list(APPEND ${MODULE_PREFIX}_TESTS TestClientAadTokenProvider.c)
+endif()
 
 set(FUZZERS TestFuzzClientRdpFile.c)
 
 create_test_sourcelist(${MODULE_PREFIX}_SRCS ${${MODULE_PREFIX}_DRIVER} ${${MODULE_PREFIX}_TESTS})
 
 add_executable(${MODULE_NAME} ${${MODULE_PREFIX}_SRCS})
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND WITH_AAD)
+  target_sources(${MODULE_NAME} PRIVATE ../aad_token_provider.c)
+endif()
 target_compile_definitions(${MODULE_NAME} PRIVATE TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 
 set(${MODULE_PREFIX}_LIBS ${${MODULE_PREFIX}_LIBS} freerdp-client)

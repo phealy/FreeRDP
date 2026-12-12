@@ -34,6 +34,7 @@ set(SRCS
     window_info_service.c
     smartcard_cli.c
     aad_helper.c
+    aad_token_provider.c
     oauth2.h
     oauth2.c
     rail_ipc.h

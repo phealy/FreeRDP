@@ -81,6 +81,7 @@
 #include <freerdp/utils/http.h>
 #include <freerdp/utils/aad.h>
 #include <freerdp/client/aad_helper.h>
+#include "aad_token_provider.h"
 #endif
 
 #ifdef WITH_SSO_MIB
@@ -1215,6 +1216,12 @@ static BOOL client_cli_get_rdsaad_access_token(freerdp* instance, const char* sc
 
 	BOOL rc = FALSE;
 	*token = nullptr;
+
+	if (client_aad_token_provider(scope, req_cnf, token))
+	{
+		WLog_INFO(TAG, "Acquired session-host token from local provider");
+		return TRUE;
+	}
 
 	WINPR_ASSERT(requireRdpClientContext(instance->context));
 	if (!requireRdpClientContext(instance->context))
@@ -3309,6 +3316,12 @@ static BOOL client_helper_get_access_token_va(freerdp* instance,
 	*token = nullptr;
 
 	WINPR_ASSERT(requireRdpClientContext(instance->context));
+
+#if defined(__linux__)
+	/* The launcher's private provider must run before any interactive helper. */
+	if ((tokenType == ACCESS_TOKEN_TYPE_AAD) && getenv("FREERDP_AAD_TOKEN_FD"))
+		return FALSE;
+#endif
 
 #if defined(WITH_AAD)
 	rdpClientContext* cctx = (rdpClientContext*)instance->context;
