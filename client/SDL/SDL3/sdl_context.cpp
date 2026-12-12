@@ -2523,7 +2523,7 @@ Uint64 SdlContext::rendererAdd(UINT64 mappingId, IWTSBitmapRendererCallback* cal
 }
 
 bool SdlContext::rendererFrame(Uint64 id, const BYTE* data, UINT32 width, UINT32 height,
-                               LONG stride)
+                               LONG stride, bool alpha)
 {
 	if ((width == 0) || (height == 0) || (stride <= 0))
 		return false;
@@ -2559,6 +2559,7 @@ bool SdlContext::rendererFrame(Uint64 id, const BYTE* data, UINT32 width, UINT32
 		r.width = static_cast<int>(width);
 		r.height = static_cast<int>(height);
 		r.dirty = true;
+		r.alpha = alpha;
 	}
 	renderersChanged();
 	return true;
@@ -2628,6 +2629,9 @@ bool SdlContext::presentRenderers()
 			const auto& p = placements[kv.first];
 			if (p.visible && r.callback && !SDL_RectsEqual(&p.rect, &r.target))
 			{
+				// Alpha masks refer to the old target until the callback repaints them.
+				if (r.alpha)
+					r.pixels.clear();
 				r.target = p.rect;
 				r.callback->AddRef();
 				targets.emplace_back(r.callback, WTS_RECT{ p.rect.x, p.rect.y, p.rect.x + p.rect.w,
@@ -2665,8 +2669,9 @@ bool SdlContext::presentRenderers()
 				for (const auto& rc : p.region)
 					clip.push_back(toWindow(rc));
 				const bool visible = p.visible && !r.pixels.empty();
-				if (!window.setVideoOverlay(kv.first, r.dirty ? r.pixels.data() : nullptr, r.pitch,
-				                            r.width, r.height, dst, clip, visible))
+				if (!window.setVideoOverlay(
+				        kv.first, r.dirty && !r.pixels.empty() ? r.pixels.data() : nullptr, r.pitch,
+				        r.width, r.height, dst, clip, visible, r.alpha))
 					continue;
 			}
 			window.updateSurface();
