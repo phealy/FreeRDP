@@ -31,10 +31,11 @@ static SDL_Rect textBounds(std::shared_ptr<SDL_Renderer>& renderer, SDL_Surface*
 	if (!SDL_SetRenderDrawColor(renderer.get(), 0, 0, 0, 255) || !SDL_RenderClear(renderer.get()))
 		return {};
 	SdlWidget widget(renderer, SDL_FRect{ 0, 0, width, 120 });
-	if (!widget.set_wrap(true, 600) || !widget.update_text("MMMM") ||
+	if (!widget.set_wrap(true, 300) || !widget.update_text("MMMM MMMM") ||
 	    !SDL_FlushRenderer(renderer.get()))
 		return {};
 	int left = surface->w, top = surface->h, right = -1, bottom = -1;
+	int lines = 0;
 	for (int y = 0; y < surface->h; y++)
 	{
 		const auto row = static_cast<const Uint8*>(surface->pixels) + y * surface->pitch;
@@ -42,6 +43,8 @@ static SDL_Rect textBounds(std::shared_ptr<SDL_Renderer>& renderer, SDL_Surface*
 		{
 			if (row[x * 4] > 160 && row[x * 4 + 1] > 160 && row[x * 4 + 2] > 160)
 			{
+				if (bottom < 0 || y > bottom + 1)
+					lines++;
 				left = std::min(left, x);
 				top = std::min(top, y);
 				right = std::max(right, x);
@@ -49,7 +52,12 @@ static SDL_Rect textBounds(std::shared_ptr<SDL_Renderer>& renderer, SDL_Surface*
 			}
 		}
 	}
-	return right >= left ? SDL_Rect{ left, top, right - left + 1, bottom - top + 1 } : SDL_Rect{};
+	if (lines != 2)
+	{
+		(void)fprintf(stderr, "Expected two lines of text, got %d\n", lines);
+		return {};
+	}
+	return SDL_Rect{ left, top, right - left + 1, bottom - top + 1 };
 }
 
 int main()
@@ -65,13 +73,14 @@ int main()
 		if (renderer)
 		{
 			const auto wide = textBounds(renderer, surface.get(), 500);
-			const auto narrow = textBounds(renderer, surface.get(), 300);
+			const auto narrow = textBounds(renderer, surface.get(), 150);
 			if (wide.h > 0 && narrow.h > 0)
 			{
 				const auto a = static_cast<float>(wide.w) / wide.h;
 				const auto b = static_cast<float>(narrow.w) / narrow.h;
-				rc = std::fabs(a - b) < 0.05f * std::max(a, b) && wide.y + wide.h <= 120 &&
-				     narrow.x + narrow.w <= 300;
+				rc = std::fabs(a - b) < 0.05f * std::max(a, b) && wide.x + wide.w <= 500 &&
+				     wide.y + wide.h <= 120 && narrow.x + narrow.w <= 150 &&
+				     narrow.y + narrow.h <= 120;
 			}
 			if (!rc)
 				(void)fprintf(stderr, "Text was stretched or clipped: wide=%dx%d narrow=%dx%d\n",
