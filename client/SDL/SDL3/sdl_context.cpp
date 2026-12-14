@@ -231,6 +231,9 @@ BOOL SdlContext::preConnect(freerdp* instance)
 	if (PubSub_SubscribeUserNotification(instance->context->pubSub,
 	                                     sdl_OnUserNotificationEventHandler) < 0)
 		return FALSE;
+	if (PubSub_SubscribeStateChanged(instance->context->pubSub, sdl_OnStateChangedEventHandler) < 0)
+		return FALSE;
+	WLog_INFO(CLIENT_TAG("sdl.remoteapp.diag"), "RDIAG progress stage=1");
 
 	if (!freerdp_settings_get_bool(settings, FreeRDP_AuthenticationOnly))
 	{
@@ -455,6 +458,7 @@ void SdlContext::postFinalDisconnect(freerdp* instance)
 	                                      sdl_OnChannelDisconnectedEventHandler);
 	PubSub_UnsubscribeUserNotification(instance->context->pubSub,
 	                                   sdl_OnUserNotificationEventHandler);
+	PubSub_UnsubscribeStateChanged(instance->context->pubSub, sdl_OnStateChangedEventHandler);
 }
 
 /* Create a SDL surface from the GDI buffer */
