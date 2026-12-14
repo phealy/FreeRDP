@@ -140,6 +140,7 @@ if(NOT WIN32 AND NOT APPLE)
       set(PROTOCOL_OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/wayland/${PROTOCOL}-client-protocol)
       add_custom_command(
         OUTPUT ${PROTOCOL_OUTPUT}.h ${PROTOCOL_OUTPUT}.c
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/wayland
         COMMAND ${WAYLAND_SCANNER_BIN} client-header ${PROTOCOL_XML} ${PROTOCOL_OUTPUT}.h
         COMMAND ${WAYLAND_SCANNER_BIN} private-code ${PROTOCOL_XML} ${PROTOCOL_OUTPUT}.c
         DEPENDS ${PROTOCOL_XML}
@@ -244,9 +245,7 @@ if(BUILD_TESTING_INTERNAL OR BUILD_TESTING)
   set_property(TARGET TestSDLBitmapRenderer PROPERTY FOLDER "FreeRDP/Client/Test")
   if(SDL_GIO_FOUND)
     target_link_libraries(TestSDLBitmapRenderer PRIVATE PkgConfig::SDL_GIO)
-  endif()
 
-  if(SDL_GIO_FOUND)
     add_executable(TestSDLRailTray test/TestSDLRailTray.cpp sdl_rail_tray.cpp sdl_utils.cpp)
     target_compile_definitions(TestSDLRailTray PRIVATE WITH_SDL_GIO_TRAY)
     target_link_libraries(TestSDLRailTray PRIVATE ${LIBS} PkgConfig::SDL_GIO)
