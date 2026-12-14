@@ -26,3 +26,4 @@
 void sdl_OnChannelConnectedEventHandler(void* context, const ChannelConnectedEventArgs* e);
 void sdl_OnChannelDisconnectedEventHandler(void* context, const ChannelDisconnectedEventArgs* e);
 void sdl_OnUserNotificationEventHandler(void* context, const UserNotificationEventArgs* e);
+void sdl_OnStateChangedEventHandler(void* context, const StateChangedEventArgs* e);
