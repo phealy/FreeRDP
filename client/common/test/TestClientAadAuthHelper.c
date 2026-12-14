@@ -24,7 +24,7 @@ static BOOL test_case(const char* mode)
 	char* token = nullptr;
 	char* largeScope = nullptr;
 	HANDLE cancel = nullptr;
-	char events[] = "/tmp/freerdp-aad-helper-XXXXXX";
+	char events[] = "./freerdp-aad-helper-XXXXXX";
 	const int fd = mkstemp(events);
 	if (fd < 0)
 		return FALSE;
@@ -125,9 +125,40 @@ out:
 	return valid;
 }
 
+static BOOL test_explicit_helper_priority(void)
+{
+#ifdef WITH_SSO_MIB
+	const char* helpers[] = { TEST_SOURCE_DIR "/aad_token_helper.py", "", nullptr };
+	for (size_t i = 0; i < ARRAYSIZE(helpers); i++)
+	{
+		RDP_CLIENT_ENTRY_POINTS entry = { .Size = sizeof(entry),
+		                                  .Version = RDP_CLIENT_INTERFACE_VERSION,
+		                                  .ContextSize = sizeof(rdpClientContext) };
+		rdpContext* context = freerdp_client_context_new(&entry);
+		if (!context)
+			return FALSE;
+		const pGetCommonAccessToken original = freerdp_get_common_access_token(context);
+		BOOL valid =
+		    freerdp_settings_set_string(context->settings, FreeRDP_AadAuthHelper, helpers[i]) &&
+		    (freerdp_client_start(context) == CHANNEL_RC_OK);
+		const rdpClientContext* client = (const rdpClientContext*)context;
+		/* Starting the wrapper is lazy: no broker or host-account request is made. */
+		valid = valid && ((client->mibClientWrapper == nullptr) == (i == 0)) &&
+		        ((freerdp_get_common_access_token(context) == original) == (i == 0));
+		valid = (freerdp_client_stop(context) == CHANNEL_RC_OK) && valid;
+		freerdp_client_context_free(context);
+		if (!valid)
+			return FALSE;
+	}
+#endif
+	return TRUE;
+}
+
 int TestClientAadAuthHelper(int argc, char** argv)
 {
 	if (freerdp_handle_signals() != 0)
+		return 1;
+	if (!test_explicit_helper_priority())
 		return 1;
 	if ((argc > 1) && (strcmp(argv[1], "--deadline") == 0))
 		return test_case("deadline") ? 0 : 1;
