@@ -51,6 +51,8 @@ set_property(TARGET ${MODULE_NAME} PROPERTY FOLDER "FreeRDP/Client/Test")
 if(UNIX AND WITH_AAD)
   add_test(NAME TestClientAadAuthHelperDeadline COMMAND ${MODULE_NAME} TestClientAadAuthHelper --deadline)
   set_tests_properties(TestClientAadAuthHelperDeadline PROPERTIES TIMEOUT 130)
+endif()
+
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CHANNEL_RAIL_CLIENT)
   add_executable(TestClientRailIpc TestClientRailIpc.c)
   target_link_libraries(TestClientRailIpc PRIVATE freerdp-client freerdp winpr)

@@ -345,6 +345,7 @@ if(BUILD_TESTING_INTERNAL OR BUILD_TESTING)
   set_target_properties(TestSDLRailExecute PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${TESTING_OUTPUT_DIRECTORY}")
   add_test(NAME TestSDLRailExecute COMMAND ${TESTING_OUTPUT_DIRECTORY}/TestSDLRailExecute)
   set_tests_properties(TestSDLRailExecute PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_RENDER_DRIVER=software"
+                                          SKIP_RETURN_CODE 77)
 
   set(TestSDLConnectionProgress_SRCS ${SRCS})
   list(REMOVE_ITEM TestSDLConnectionProgress_SRCS sdl_freerdp.cpp)
