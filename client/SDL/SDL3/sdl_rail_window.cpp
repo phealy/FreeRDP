@@ -1187,6 +1187,12 @@ std::pair<std::string, std::string> SdlRailWindow::launcherIdentity() const
 void SdlRailWindow::setVisible(bool visible)
 {
 	std::unique_lock lock(_gfxLock);
+	if (visible && !_visible)
+		_trayPendingLogged = false;
+	if (visible != _visible)
+		WLog_INFO(CLIENT_TAG("sdl.remoteapp.diag"),
+		          "RDIAG visible id=%" PRIu32 " visible=%d gfx=%d presented=%d mapped=%d popup=%d",
+		          static_cast<uint32_t>(_id), visible, _hasGfx, _gfxPresented, _mapped, _isPopup);
 	_visible = visible;
 }
 
@@ -1782,6 +1788,9 @@ bool SdlRailWindow::reconcile(SDL_Window* parent, const SDL_Rect& parentRect)
 		}
 		if (SDL_ShowWindow(_win->window()) && (_shownAt == 0))
 			_shownAt = SDL_GetTicks();
+		WLog_INFO(CLIENT_TAG("sdl.remoteapp.diag"),
+		          "RDIAG mapped id=%" PRIu32 " gfx=%d popup=%d tray_popup=%d",
+		          static_cast<uint32_t>(_id), _hasGfx, _isPopup, _trayAnchor.has_value());
 		if (_appIdDirty && sdl_wayland_set_app_id(_win->window(), _appId.c_str()))
 			_appIdDirty = false;
 		if (!_trayPopupToken.empty())
@@ -2039,7 +2048,19 @@ bool SdlRailWindow::paint(SDL_Surface* primary, SDL_PixelFormat fallbackFormat,
                           const SDL_Rect& parentRect)
 {
 	if (!reconcile(parent, parentRect))
+	{
+		std::unique_lock lock(_gfxLock);
+		if (_trayAnchor && _visible && !_trayPendingLogged)
+		{
+			WLog_INFO(CLIENT_TAG("sdl.remoteapp.diag"),
+			          "RDIAG pending id=%" PRIu32 " gfx=%d primary=%d w=%d h=%d damage=%" PRIu64,
+			          static_cast<uint32_t>(_id), _hasGfx, primary != nullptr,
+			          primary ? primary->w : 0, primary ? primary->h : 0,
+			          static_cast<uint64_t>(damage.size()));
+			_trayPendingLogged = true;
+		}
 		return false;
+	}
 
 	auto ok = false;
 	auto legacy = false;
@@ -2071,6 +2092,9 @@ bool SdlRailWindow::paint(SDL_Surface* primary, SDL_PixelFormat fallbackFormat,
 			std::ignore = sdl_wayland_activate(_win->window(), _trayPopupToken);
 			_trayPopupToken.clear();
 		}
+		WLog_INFO(CLIENT_TAG("sdl.remoteapp.diag"),
+		          "RDIAG mapped id=%" PRIu32 " gfx=%d popup=%d tray_popup=%d",
+		          static_cast<uint32_t>(_id), _hasGfx, _isPopup, _trayAnchor.has_value());
 		/* Reassert target position after show to override stale events. */
 		if (_isPopup && parent)
 		{

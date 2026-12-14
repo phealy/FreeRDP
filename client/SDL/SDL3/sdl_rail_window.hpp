@@ -320,6 +320,7 @@ class SdlRailWindow
 	std::unique_ptr<SdlWindow> _win; /* local window+renderer (lazy, main thread) */
 	std::unique_ptr<struct SdlWaylandTrayPopup> _trayLayer;
 	std::optional<SDL_Point> _trayAnchor;
+	bool _trayPendingLogged = false;
 	std::string _trayPopupToken;
 	SDL_Rect _windowRect;            /* server offset/size */
 	SDL_Point _localShift = { 0, 0 }; /* Offset applied to local window coordinates */

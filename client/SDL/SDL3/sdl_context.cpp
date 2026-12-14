@@ -1402,6 +1402,14 @@ bool SdlContext::handleEvent(const SDL_WindowEvent& ev)
 		/* RAIL windows aren't in _windows; handle their events here. */
 		if (_rail.enabled() && _rail.ownsWindow(ev.windowID))
 		{
+			if (ev.type == SDL_EVENT_WINDOW_RESIZED ||
+			    ev.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED ||
+			    ev.type == SDL_EVENT_WINDOW_MAXIMIZED || ev.type == SDL_EVENT_WINDOW_MINIMIZED ||
+			    ev.type == SDL_EVENT_WINDOW_RESTORED || ev.type == SDL_EVENT_WINDOW_FOCUS_GAINED ||
+			    ev.type == SDL_EVENT_WINDOW_FOCUS_LOST)
+				WLog_INFO(CLIENT_TAG("sdl.remoteapp.diag"),
+				          "RDIAG event id=%" PRIu32 " type=%" PRIu32 " a=%d b=%d", ev.windowID,
+				          ev.type, ev.data1, ev.data2);
 			switch (ev.type)
 			{
 				case SDL_EVENT_WINDOW_MOUSE_ENTER:
@@ -2653,6 +2661,7 @@ bool SdlContext::presentRenderers()
 		}
 
 		const bool remoteApp = _rail.enabled();
+		std::set<Uint64> presented;
 		auto present = [&](SdlWindow& window, uint64_t windowId, SDL_Point contentOffset)
 		{
 			bool needsPresent = window.pruneVideoOverlays(
@@ -2698,6 +2707,7 @@ bool SdlContext::presentRenderers()
 				        (r.dirty || remoteApp) && !r.pixels.empty() ? r.pixels.data() : nullptr,
 				        r.pitch, r.width, r.height, dst, clip, visible, r.alpha))
 					continue;
+				presented.insert(kv.first);
 				needsPresent = true;
 			}
 			if (needsPresent || !remoteApp)
@@ -2712,7 +2722,22 @@ bool SdlContext::presentRenderers()
 				present(window, 0, {});
 		}
 		for (auto& kv : _renderers)
+		{
+			auto& r = kv.second;
+			const auto& p = placements[kv.first];
+			const int state = (p.visible ? 1 : 0) | (!r.pixels.empty() ? 2 : 0) |
+			                  (presented.count(kv.first) ? 4 : 0) | (remoteApp ? 8 : 0);
+			if (state != r.presentationState || p.windowId != r.presentationWindow)
+			{
+				WLog_INFO(CLIENT_TAG("sdl.remoteapp.diag"),
+				          "RDIAG video id=%" PRIu64 " mapping=%" PRIu64 " window=%" PRIu64
+				          " state=%d w=%d h=%d",
+				          kv.first, r.mappingId, p.windowId, state, r.width, r.height);
+				r.presentationState = state;
+				r.presentationWindow = p.windowId;
+			}
 			kv.second.dirty = false;
+		}
 	}
 
 	for (auto& t : targets)

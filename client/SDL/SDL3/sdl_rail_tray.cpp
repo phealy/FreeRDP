@@ -176,6 +176,15 @@ struct SdlRailTray::Impl
 		SDL_Point point{};
 		g_variant_get(parameters, "(ii)", &point.x, &point.y);
 		const std::string token = std::exchange(item.activationToken, {});
+		const uint32_t methodCode = methodName == "Activate"            ? 1
+		                            : methodName == "ContextMenu"       ? 2
+		                            : methodName == "SecondaryActivate" ? 3
+		                                                                : 0;
+		WLog_INFO(CLIENT_TAG("sdl.remoteapp.diag"),
+		          "RDIAG tray_method id=%" PRIu32 " icon=%" PRIu32 " method=%" PRIu32
+		          " version=%" PRIu32 " x=%d y=%d token=%d",
+		          item.key.first, item.key.second, methodCode, item.state.version, point.x, point.y,
+		          !token.empty());
 		auto& notify = item.owner->notify;
 		const auto send = [&](uint32_t message) { notify(item.key, message, point, token); };
 		if (methodName == "Activate")
