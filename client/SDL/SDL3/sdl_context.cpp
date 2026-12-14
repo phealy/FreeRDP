@@ -2639,14 +2639,21 @@ bool SdlContext::presentRenderers()
 			}
 		}
 
-		for (auto& w : _windows)
+		const bool remoteApp = _rail.enabled();
+		auto present = [&](SdlWindow& window, uint64_t windowId, SDL_Point contentOffset)
 		{
-			auto& window = w.second;
-			window.pruneVideoOverlays([this](Uint64 id) { return _renderers.count(id) != 0; });
+			bool needsPresent = window.pruneVideoOverlays(
+			    [&](Uint64 id)
+			    {
+				    return _renderers.count(id) &&
+					       (!remoteApp || placements[id].windowId == windowId);
+			    });
 			for (auto& kv : _renderers)
 			{
 				auto& r = kv.second;
 				const auto& p = placements[kv.first];
+				if (remoteApp && p.windowId != windowId)
+					continue;
 				/* where the session is drawn in the window: as drawToWindow() does */
 				SDL_Point offset{ 0, 0 };
 				if (!useLocalScale() &&
@@ -2654,6 +2661,10 @@ bool SdlContext::presentRenderers()
 					offset = { window.offsetX(), window.offsetY() };
 				auto toWindow = [&](const SDL_Rect& rc)
 				{
+					if (remoteApp)
+						return SDL_FRect{ static_cast<float>(rc.x - p.origin.x + contentOffset.x),
+						                  static_cast<float>(rc.y - p.origin.y + contentOffset.y),
+						                  static_cast<float>(rc.w), static_cast<float>(rc.h) };
 					if (useLocalScale())
 						return SDL_FRect{ static_cast<float>(rc.x) * _localScale.x,
 							              static_cast<float>(rc.y) * _localScale.y,
@@ -2670,11 +2681,22 @@ bool SdlContext::presentRenderers()
 					clip.push_back(toWindow(rc));
 				const bool visible = p.visible && !r.pixels.empty();
 				if (!window.setVideoOverlay(
-				        kv.first, r.dirty && !r.pixels.empty() ? r.pixels.data() : nullptr, r.pitch,
-				        r.width, r.height, dst, clip, visible, r.alpha))
+				        kv.first,
+				        (r.dirty || remoteApp) && !r.pixels.empty() ? r.pixels.data() : nullptr,
+				        r.pitch, r.width, r.height, dst, clip, visible, r.alpha))
 					continue;
+				needsPresent = true;
 			}
-			window.updateSurface();
+			if (needsPresent || !remoteApp)
+				window.updateSurface();
+		};
+		if (remoteApp)
+			_rail.visitVideoWindows([&](uint64_t id, SDL_Point offset, SdlWindow& window)
+			                        { present(window, id, offset); });
+		else
+		{
+			for (auto& [id, window] : _windows)
+				present(window, 0, {});
 		}
 		for (auto& kv : _renderers)
 			kv.second.dirty = false;

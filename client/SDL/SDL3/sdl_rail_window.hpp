@@ -60,6 +60,10 @@ class SdlRailWindow
 	[[nodiscard]] SDL_WindowID sdlId() const;
 	[[nodiscard]] SDL_Window* window() const;
 	[[nodiscard]] SDL_Renderer* renderer() const;
+	[[nodiscard]] SdlWindow* videoWindow() const
+	{
+		return _win.get();
+	}
 
 	/* --- state setters, safe to call from the RDP thread (no SDL window calls) --- */
 

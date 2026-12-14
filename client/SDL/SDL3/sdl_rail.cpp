@@ -77,6 +77,19 @@ bool SdlRail::windowGeometry(uint64_t id, SDL_Window*& window, int& width, int& 
 	return true;
 }
 
+void SdlRail::visitVideoWindows(const std::function<void(uint64_t, SDL_Point, SdlWindow&)>& present)
+{
+	std::scoped_lock lock(_windowsLock);
+	for (auto& [id, window] : _windows)
+	{
+		if (window.isDeleted() || !window.videoWindow() || !window.renderer())
+			continue;
+		const auto rect = window.windowRect();
+		const auto origin = window.serverOrigin();
+		present(id, { rect.x - origin.x, rect.y - origin.y }, *window.videoWindow());
+	}
+}
+
 SdlRailWindow* SdlRail::getWindow(uint64_t id)
 {
 	auto it = _windows.find(id);
