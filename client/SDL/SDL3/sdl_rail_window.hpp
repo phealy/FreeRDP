@@ -61,6 +61,10 @@ class SdlRailWindow
 	[[nodiscard]] SDL_Window* window() const;
 	[[nodiscard]] SDL_Renderer* renderer() const;
 	[[nodiscard]] std::pair<std::string, std::string> launcherIdentity() const;
+	[[nodiscard]] SdlWindow* videoWindow() const
+	{
+		return _win.get();
+	}
 
 	/* --- state setters, safe to call from the RDP thread (no SDL window calls) --- */
 

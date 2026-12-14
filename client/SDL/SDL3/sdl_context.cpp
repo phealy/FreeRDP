@@ -28,6 +28,7 @@
 #include "sdl_input_mapping.hpp"
 #include "sdl_monitor.hpp"
 #include "sdl_display_offsets.hpp"
+#include "sdl_renderer_geometry.hpp"
 #include "sdl_pointer.hpp"
 #include "sdl_touch.hpp"
 #include "sdl_prefs.hpp"
@@ -2531,7 +2532,7 @@ Uint64 SdlContext::rendererAdd(UINT64 mappingId, IWTSBitmapRendererCallback* cal
 }
 
 bool SdlContext::rendererFrame(Uint64 id, const BYTE* data, UINT32 width, UINT32 height,
-                               LONG stride)
+                               LONG stride, bool alpha)
 {
 	if (stride <= 0)
 		return false;
@@ -2554,7 +2555,7 @@ bool SdlContext::rendererFrame(Uint64 id, const BYTE* data, UINT32 width, UINT32
 			try
 			{
 				auto& ptr = r.pixels.at(offset);
-				std::ignore = r.pixels.at(end);
+				std::ignore = r.pixels.at(end - 1);
 				memcpy(&ptr, &data[dataoffset], row);
 			}
 			catch (std::out_of_range& ex)
@@ -2567,6 +2568,7 @@ bool SdlContext::rendererFrame(Uint64 id, const BYTE* data, UINT32 width, UINT32
 		r.width = static_cast<int>(width);
 		r.height = static_cast<int>(height);
 		r.dirty = true;
+		r.alpha = alpha;
 	}
 	renderersChanged();
 	return true;
@@ -2613,13 +2615,7 @@ bool SdlContext::presentRenderers()
 		std::scoped_lock lock(_rendererLock);
 
 		/* a renderer is placed by its mapping's geometry (MS-RDPEGT), hidden without one */
-		struct Placement
-		{
-			bool visible = false;
-			SDL_Rect rect{};
-			std::vector<SDL_Rect> region; /* the visible parts, empty: all of it */
-		};
-		std::map<Uint64, Placement> placements;
+		std::map<Uint64, sdl_renderer_geometry::Placement> placements;
 		rdpGdi* gdi = _context->gdi;
 		GeometryClientContext* geometry = gdi ? gdi->geometry : nullptr;
 		if (geometry && geometry->geometries)
@@ -2631,30 +2627,7 @@ bool SdlContext::presentRenderers()
 				    HashTable_GetItemValue(geometry->geometries, &kv.second.mappingId));
 				if (!g)
 					continue;
-				Placement p;
-				p.rect = { static_cast<int>(g->topLevelLeft + g->left),
-					       static_cast<int>(g->topLevelTop + g->top),
-					       static_cast<int>(std::max<INT64>(0, g->right - g->left)),
-					       static_cast<int>(std::max<INT64>(0, g->bottom - g->top)) };
-				p.visible = (p.rect.w > 0) && (p.rect.h > 0);
-				/* the region's rectangles are relative to the tracked rectangle */
-				INT64 area = 0;
-				for (UINT32 i = 0; g->geometry.rects && (i < g->geometry.nRectCount); i++)
-				{
-					const RDP_RECT& r = g->geometry.rects[i];
-					const int left = std::max(0, static_cast<int>(r.x));
-					const int top = std::max(0, static_cast<int>(r.y));
-					const int right = std::min(p.rect.w, r.x + r.width);
-					const int bottom = std::min(p.rect.h, r.y + r.height);
-					if ((right <= left) || (bottom <= top))
-						continue;
-					area += static_cast<INT64>(right - left) * (bottom - top);
-					p.region.push_back(
-					    { p.rect.x + left, p.rect.y + top, right - left, bottom - top });
-				}
-				if (area >= static_cast<INT64>(p.rect.w) * p.rect.h)
-					p.region.clear();
-				placements[kv.first] = std::move(p);
+				placements[kv.first] = sdl_renderer_geometry::placement(*g);
 			}
 			HashTable_Unlock(geometry->geometries);
 		}
@@ -2665,6 +2638,9 @@ bool SdlContext::presentRenderers()
 			const auto& p = placements[kv.first];
 			if (p.visible && r.callback && !SDL_RectsEqual(&p.rect, &r.target))
 			{
+				// Alpha masks refer to the old target until the callback repaints them.
+				if (r.alpha)
+					r.pixels.clear();
 				r.target = p.rect;
 				r.callback->AddRef();
 				targets.emplace_back(r.callback, WTS_RECT{ p.rect.x, p.rect.y, p.rect.x + p.rect.w,
@@ -2672,14 +2648,21 @@ bool SdlContext::presentRenderers()
 			}
 		}
 
-		for (auto& w : _windows)
+		const bool remoteApp = _rail.enabled();
+		auto present = [&](SdlWindow& window, uint64_t windowId, SDL_Point contentOffset)
 		{
-			auto& window = w.second;
-			window.pruneVideoOverlays([this](Uint64 id) { return _renderers.count(id) != 0; });
+			bool needsPresent = window.pruneVideoOverlays(
+			    [&](Uint64 id)
+			    {
+				    return _renderers.count(id) &&
+					       (!remoteApp || placements[id].windowId == windowId);
+			    });
 			for (auto& kv : _renderers)
 			{
 				auto& r = kv.second;
 				const auto& p = placements[kv.first];
+				if (remoteApp && p.windowId != windowId)
+					continue;
 				/* where the session is drawn in the window: as drawToWindow() does */
 				SDL_Point offset{ 0, 0 };
 				if (!useLocalScale() &&
@@ -2687,6 +2670,10 @@ bool SdlContext::presentRenderers()
 					offset = { window.offsetX(), window.offsetY() };
 				auto toWindow = [&](const SDL_Rect& rc)
 				{
+					if (remoteApp)
+						return SDL_FRect{ static_cast<float>(rc.x - p.origin.x + contentOffset.x),
+						                  static_cast<float>(rc.y - p.origin.y + contentOffset.y),
+						                  static_cast<float>(rc.w), static_cast<float>(rc.h) };
 					if (useLocalScale())
 						return SDL_FRect{ static_cast<float>(rc.x) * _localScale.x,
 							              static_cast<float>(rc.y) * _localScale.y,
@@ -2702,11 +2689,23 @@ bool SdlContext::presentRenderers()
 				for (const auto& rc : p.region)
 					clip.push_back(toWindow(rc));
 				const bool visible = p.visible && !r.pixels.empty();
-				if (!window.setVideoOverlay(kv.first, r.dirty ? r.pixels.data() : nullptr, r.pitch,
-				                            r.width, r.height, dst, clip, visible))
+				if (!window.setVideoOverlay(
+				        kv.first,
+				        (r.dirty || remoteApp) && !r.pixels.empty() ? r.pixels.data() : nullptr,
+				        r.pitch, r.width, r.height, dst, clip, visible, r.alpha))
 					continue;
+				needsPresent = true;
 			}
-			window.updateSurface();
+			if (needsPresent || !remoteApp)
+				window.updateSurface();
+		};
+		if (remoteApp)
+			_rail.visitVideoWindows([&](uint64_t id, SDL_Point offset, SdlWindow& window)
+			                        { present(window, id, offset); });
+		else
+		{
+			for (auto& [id, window] : _windows)
+				present(window, 0, {});
 		}
 		for (auto& kv : _renderers)
 			kv.second.dirty = false;

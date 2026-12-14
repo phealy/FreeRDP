@@ -19,6 +19,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <atomic>
 #include <mutex>
@@ -144,6 +145,8 @@ class SdlRail
 	/** main thread: the SDL window and client size (server coordinates, 1:1) of the
 	 *  RemoteApp window `id`; false if it doesn't exist or isn't realized yet */
 	[[nodiscard]] bool windowGeometry(uint64_t id, SDL_Window*& window, int& width, int& height);
+	/* Main thread: visit realized video targets while their RAIL ownership is locked. */
+	void visitVideoWindows(const std::function<void(uint64_t, SDL_Point, SdlWindow&)>& present);
 
   private:
 	void dismissTrayMenus();

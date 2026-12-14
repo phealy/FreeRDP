@@ -743,7 +743,7 @@ void SdlWindow::drawVideoOverlays()
 
 bool SdlWindow::setVideoOverlay(Uint64 id, const void* pixels, int pitch, int w, int h,
                                 const SDL_FRect& dst, const std::vector<SDL_FRect>& clip,
-                                bool visible)
+                                bool visible, bool alpha)
 {
 	if (!_renderer || (w <= 0) || (h <= 0))
 		return false;
@@ -760,11 +760,11 @@ bool SdlWindow::setVideoOverlay(Uint64 id, const void* pixels, int pitch, int w,
 			_videoOverlays.erase(id);
 			return false;
 		}
-		/* the video is opaque: its alpha is not for us to blend */
-		std::ignore = SDL_SetTextureBlendMode(o.texture, SDL_BLENDMODE_NONE);
 		o.w = w;
 		o.h = h;
 	}
+	if (!SDL_SetTextureBlendMode(o.texture, alpha ? SDL_BLENDMODE_BLEND : SDL_BLENDMODE_NONE))
+		return false;
 	if (pixels && !SDL_UpdateTexture(o.texture, nullptr, pixels, pitch))
 	{
 		SDL_LogError(SDL_LOG_CATEGORY_RENDER, "SDL_UpdateTexture: %s", SDL_GetError());
@@ -776,8 +776,9 @@ bool SdlWindow::setVideoOverlay(Uint64 id, const void* pixels, int pitch, int w,
 	return true;
 }
 
-void SdlWindow::pruneVideoOverlays(const std::function<bool(Uint64)>& keep)
+bool SdlWindow::pruneVideoOverlays(const std::function<bool(Uint64)>& keep)
 {
+	bool removed = false;
 	for (auto it = _videoOverlays.begin(); it != _videoOverlays.end();)
 	{
 		if (keep(it->first))
@@ -786,8 +787,10 @@ void SdlWindow::pruneVideoOverlays(const std::function<bool(Uint64)>& keep)
 		{
 			SDL_DestroyTexture(it->second.texture);
 			it = _videoOverlays.erase(it);
+			removed = true;
 		}
 	}
+	return removed;
 }
 
 const char* SdlWindow::rendererName() const
