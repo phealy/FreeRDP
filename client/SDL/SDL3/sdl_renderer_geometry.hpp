@@ -31,6 +31,8 @@ namespace sdl_renderer_geometry
 	struct Placement
 	{
 		bool visible = false;
+		uint64_t windowId = 0;
+		SDL_Point origin{};
 		SDL_Rect rect{};
 		std::vector<SDL_Rect> region;
 	};
@@ -38,6 +40,8 @@ namespace sdl_renderer_geometry
 	inline Placement placement(const MAPPED_GEOMETRY& geometry)
 	{
 		Placement p;
+		p.windowId = geometry.topLevelId;
+		p.origin = { geometry.topLevelLeft, geometry.topLevelTop };
 		p.rect = { static_cast<int>(geometry.topLevelLeft + geometry.left),
 			       static_cast<int>(geometry.topLevelTop + geometry.top),
 			       static_cast<int>(std::max<INT64>(0, geometry.right - geometry.left)),

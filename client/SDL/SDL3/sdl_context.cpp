@@ -232,6 +232,9 @@ BOOL SdlContext::preConnect(freerdp* instance)
 	if (PubSub_SubscribeUserNotification(instance->context->pubSub,
 	                                     sdl_OnUserNotificationEventHandler) < 0)
 		return FALSE;
+	if (PubSub_SubscribeStateChanged(instance->context->pubSub, sdl_OnStateChangedEventHandler) < 0)
+		return FALSE;
+	WLog_INFO(CLIENT_TAG("sdl.remoteapp.diag"), "RDIAG progress stage=1");
 
 	if (!freerdp_settings_get_bool(settings, FreeRDP_AuthenticationOnly))
 	{
@@ -456,6 +459,7 @@ void SdlContext::postFinalDisconnect(freerdp* instance)
 	                                      sdl_OnChannelDisconnectedEventHandler);
 	PubSub_UnsubscribeUserNotification(instance->context->pubSub,
 	                                   sdl_OnUserNotificationEventHandler);
+	PubSub_UnsubscribeStateChanged(instance->context->pubSub, sdl_OnStateChangedEventHandler);
 }
 
 /* Create a SDL surface from the GDI buffer */
@@ -1399,6 +1403,14 @@ bool SdlContext::handleEvent(const SDL_WindowEvent& ev)
 		/* RAIL windows aren't in _windows; handle their events here. */
 		if (_rail.enabled() && _rail.ownsWindow(ev.windowID))
 		{
+			if (ev.type == SDL_EVENT_WINDOW_RESIZED ||
+			    ev.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED ||
+			    ev.type == SDL_EVENT_WINDOW_MAXIMIZED || ev.type == SDL_EVENT_WINDOW_MINIMIZED ||
+			    ev.type == SDL_EVENT_WINDOW_RESTORED || ev.type == SDL_EVENT_WINDOW_FOCUS_GAINED ||
+			    ev.type == SDL_EVENT_WINDOW_FOCUS_LOST)
+				WLog_INFO(CLIENT_TAG("sdl.remoteapp.diag"),
+				          "RDIAG event id=%" PRIu32 " type=%" PRIu32 " a=%d b=%d", ev.windowID,
+				          ev.type, ev.data1, ev.data2);
 			switch (ev.type)
 			{
 				case SDL_EVENT_WINDOW_MOUSE_ENTER:
@@ -1447,14 +1459,23 @@ bool SdlContext::handleEvent(const SDL_WindowEvent& ev)
 					if (!_rail.dragActive(ev.windowID))
 						_rail.syncGeometry(ev.windowID);
 					return true;
+				case SDL_EVENT_WINDOW_RESIZED:
 				case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+				{
 					/* No server frame during the drag: repaint synchronously each configure step;
 					 * also report the new size to catch a compositor snap/tile. */
-					_rail.noteDragResize(ev.windowID, ev.data1, ev.data2);
+					SDL_Point pixels{ ev.data1, ev.data2 };
+					if (ev.type == SDL_EVENT_WINDOW_RESIZED)
+					{
+						if (auto* window = SDL_GetWindowFromID(ev.windowID))
+							std::ignore = SDL_GetWindowSizeInPixels(window, &pixels.x, &pixels.y);
+					}
+					_rail.noteDragResize(ev.windowID, pixels.x, pixels.y);
 					_rail.syncGeometry(ev.windowID);
 					_rail.noteResizeGrab(ev.windowID);
 					std::ignore = drawToWindows({});
 					return true;
+				}
 				default:
 					break;
 			}
@@ -2640,14 +2661,22 @@ bool SdlContext::presentRenderers()
 			}
 		}
 
-		for (auto& w : _windows)
+		const bool remoteApp = _rail.enabled();
+		std::set<Uint64> presented;
+		auto present = [&](SdlWindow& window, uint64_t windowId, SDL_Point contentOffset)
 		{
-			auto& window = w.second;
-			window.pruneVideoOverlays([this](Uint64 id) { return _renderers.count(id) != 0; });
+			bool needsPresent = window.pruneVideoOverlays(
+			    [&](Uint64 id)
+			    {
+				    return _renderers.count(id) &&
+					       (!remoteApp || placements[id].windowId == windowId);
+			    });
 			for (auto& kv : _renderers)
 			{
 				auto& r = kv.second;
 				const auto& p = placements[kv.first];
+				if (remoteApp && p.windowId != windowId)
+					continue;
 				/* where the session is drawn in the window: as drawToWindow() does */
 				SDL_Point offset{ 0, 0 };
 				if (!useLocalScale() &&
@@ -2655,6 +2684,10 @@ bool SdlContext::presentRenderers()
 					offset = { window.offsetX(), window.offsetY() };
 				auto toWindow = [&](const SDL_Rect& rc)
 				{
+					if (remoteApp)
+						return SDL_FRect{ static_cast<float>(rc.x - p.origin.x + contentOffset.x),
+						                  static_cast<float>(rc.y - p.origin.y + contentOffset.y),
+						                  static_cast<float>(rc.w), static_cast<float>(rc.h) };
 					if (useLocalScale())
 						return SDL_FRect{ static_cast<float>(rc.x) * _localScale.x,
 							              static_cast<float>(rc.y) * _localScale.y,
@@ -2671,14 +2704,41 @@ bool SdlContext::presentRenderers()
 					clip.push_back(toWindow(rc));
 				const bool visible = p.visible && !r.pixels.empty();
 				if (!window.setVideoOverlay(
-				        kv.first, r.dirty && !r.pixels.empty() ? r.pixels.data() : nullptr, r.pitch,
-				        r.width, r.height, dst, clip, visible, r.alpha))
+				        kv.first,
+				        (r.dirty || remoteApp) && !r.pixels.empty() ? r.pixels.data() : nullptr,
+				        r.pitch, r.width, r.height, dst, clip, visible, r.alpha))
 					continue;
+				presented.insert(kv.first);
+				needsPresent = true;
 			}
-			window.updateSurface();
+			if (needsPresent || !remoteApp)
+				window.updateSurface();
+		};
+		if (remoteApp)
+			_rail.visitVideoWindows([&](uint64_t id, SDL_Point offset, SdlWindow& window)
+			                        { present(window, id, offset); });
+		else
+		{
+			for (auto& [id, window] : _windows)
+				present(window, 0, {});
 		}
 		for (auto& kv : _renderers)
+		{
+			auto& r = kv.second;
+			const auto& p = placements[kv.first];
+			const int state = (p.visible ? 1 : 0) | (!r.pixels.empty() ? 2 : 0) |
+			                  (presented.count(kv.first) ? 4 : 0) | (remoteApp ? 8 : 0);
+			if (state != r.presentationState || p.windowId != r.presentationWindow)
+			{
+				WLog_INFO(CLIENT_TAG("sdl.remoteapp.diag"),
+				          "RDIAG video id=%" PRIu64 " mapping=%" PRIu64 " window=%" PRIu64
+				          " state=%d w=%d h=%d",
+				          kv.first, r.mappingId, p.windowId, state, r.width, r.height);
+				r.presentationState = state;
+				r.presentationWindow = p.windowId;
+			}
 			kv.second.dirty = false;
+		}
 	}
 
 	for (auto& t : targets)

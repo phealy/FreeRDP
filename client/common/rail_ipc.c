@@ -295,7 +295,7 @@ static BOOL rail_ipc_on_event_int(rdpContext* context, void* userdata)
 				(void)WINPR_JSON_AddUIntegerToObject(input, "ClientExecuteReturn", rc);
 				char* str = WINPR_JSON_PrintUnformatted(input);
 				if (rc != 0)
-					WLog_Print(ipc->log, WLOG_WARN, "Failed to execute %s", str);
+					WLog_Print(ipc->log, WLOG_WARN, "RAIL IPC execute failed: %" PRIu32, rc);
 
 				if (str)
 				{

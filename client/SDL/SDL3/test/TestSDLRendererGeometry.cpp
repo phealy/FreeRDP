@@ -32,6 +32,7 @@ int main()
 {
 	using sdl_renderer_geometry::placement;
 	MAPPED_GEOMETRY geometry{};
+	geometry.topLevelId = 42;
 	geometry.topLevelLeft = -200;
 	geometry.topLevelTop = 100;
 	geometry.left = 10;
@@ -45,6 +46,8 @@ int main()
 	geometry.geometry.rects = &full;
 	geometry.geometry.nRectCount = 1;
 	auto p = placement(geometry);
+	rc &= expect(p.windowId == 42 && p.origin.x == -200 && p.origin.y == 100,
+	             "mapped video retains its RemoteApp owner and coordinate origin");
 	rc &= expect(p.visible && p.region.size() == 1, "a full visible region displays the video");
 	rc &= expect(p.rect.x == -190 && p.rect.y == 120,
 	             "tracked coordinates are relative to the top-level window");

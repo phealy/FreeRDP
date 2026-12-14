@@ -35,6 +35,7 @@ enum class RailPlatformKind
 enum class RailBandMechanism
 {
 	None,
+	ClientBand,   /* SDL hit testing, without compositor frame-inset support */
 	FrameExtents, /* X11 _GTK_FRAME_EXTENTS, published before the resize */
 	BorderInsets, /* Wayland SDL border insets, applied with the resize */
 	NativeFrame   /* Win32 sizing frame: the OS adds it outside the client area */

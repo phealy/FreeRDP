@@ -32,6 +32,42 @@
 #include "sdl_context.hpp"
 #include "sdl_disp.hpp"
 
+void sdl_OnStateChangedEventHandler(void* context, const StateChangedEventArgs* e)
+{
+	WINPR_ASSERT(context);
+	WINPR_ASSERT(e);
+	int stage = 0;
+	switch (e->newState)
+	{
+		case CONNECTION_STATE_INITIAL:
+		case CONNECTION_STATE_NEGO:
+			stage = 1;
+			break;
+		case CONNECTION_STATE_NLA:
+		case CONNECTION_STATE_AAD:
+			stage = 2;
+			break;
+		case CONNECTION_STATE_SECURE_SETTINGS_EXCHANGE:
+		case CONNECTION_STATE_LICENSING:
+			stage = 3;
+			break;
+		case CONNECTION_STATE_CAPABILITIES_EXCHANGE_DEMAND_ACTIVE:
+		case CONNECTION_STATE_CAPABILITIES_EXCHANGE_MONITOR_LAYOUT:
+		case CONNECTION_STATE_CAPABILITIES_EXCHANGE_CONFIRM_ACTIVE:
+			stage = 4;
+			break;
+		case CONNECTION_STATE_FINALIZATION_SYNC:
+			stage = 5;
+			break;
+		case CONNECTION_STATE_ACTIVE:
+			stage = 6;
+			break;
+		default:
+			return;
+	}
+	WLog_INFO(CLIENT_TAG("sdl.remoteapp.diag"), "RDIAG progress stage=%d", stage);
+}
+
 void sdl_OnChannelConnectedEventHandler(void* context, const ChannelConnectedEventArgs* e)
 {
 	auto sdl = get_context(context);

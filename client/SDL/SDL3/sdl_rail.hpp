@@ -19,6 +19,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <atomic>
 #include <mutex>
@@ -34,6 +35,7 @@
 
 #include "sdl_input_mapping.hpp"
 #include "sdl_rail_window.hpp"
+#include "sdl_rail_tray.hpp"
 
 class SdlContext;
 
@@ -143,8 +145,11 @@ class SdlRail
 	/** main thread: the SDL window and client size (server coordinates, 1:1) of the
 	 *  RemoteApp window `id`; false if it doesn't exist or isn't realized yet */
 	[[nodiscard]] bool windowGeometry(uint64_t id, SDL_Window*& window, int& width, int& height);
+	/* Main thread: visit realized video targets while their RAIL ownership is locked. */
+	void visitVideoWindows(const std::function<void(uint64_t, SDL_Point, SdlWindow&)>& present);
 
   private:
+	void dismissTrayMenus();
 	void queueScreenSaverUpdate();
 	void updateScreenSaver(); /* main thread */
 	/* Latch a local move/resize; returns the window for a native modal loop. */
@@ -157,6 +162,8 @@ class SdlRail
 	/* Send RAIL_ACTIVATE_ORDER and track _clientActiveId; caller holds _windowsLock. */
 	void sendClientActivate(uint32_t wid, bool enabled);
 	SdlRailWindow* addWindow(uint64_t id, const SDL_Rect& rect);
+	[[nodiscard]] SdlRailWindow* resolveTrayWindow(SdlRailTray::Key key);
+	void applyTrayActivation();
 	/* The window `ownerId` names, if it is a live non-popup app window (a valid popup/dialog
 	 * parent); else nullptr. Caller holds _windowsLock. */
 	[[nodiscard]] SdlRailWindow* resolveParent(uint64_t ownerId);
@@ -176,6 +183,8 @@ class SdlRail
 	/* Realize the server's top-level z-order (X11 only, focus-neutral). Caller holds _windowsLock.
 	 */
 	void applyZOrder();
+	void exportWindowIdentities();
+	bool _windowIdentitiesDirty = true;
 	/* Session-wide resize margins (guarded by _windowsLock). */
 	SDL_Rect _sessionMargins = { 0, 0, 0, 0 };
 	SDL_Point _lastPressServer = { 0, 0 };   /* last forwarded left press; main thread */
@@ -213,6 +222,9 @@ class SdlRail
 	static BOOL window_cached_icon(rdpContext* context, const WINDOW_ORDER_INFO* orderInfo,
 	                               const WINDOW_CACHED_ICON_ORDER* windowCachedIcon);
 	static BOOL window_delete(rdpContext* context, const WINDOW_ORDER_INFO* orderInfo);
+	static BOOL notify_icon(rdpContext* context, const WINDOW_ORDER_INFO* orderInfo,
+	                        const NOTIFY_ICON_STATE_ORDER* state);
+	static BOOL notify_icon_delete(rdpContext* context, const WINDOW_ORDER_INFO* orderInfo);
 	static BOOL monitored_desktop(rdpContext* context, const WINDOW_ORDER_INFO* orderInfo,
 	                              const MONITORED_DESKTOP_ORDER* monitoredDesktop);
 	static BOOL non_monitored_desktop(rdpContext* context, const WINDOW_ORDER_INFO* orderInfo);
@@ -240,12 +252,21 @@ class SdlRail
 	/* Win32: a resize on the native frame drives the local resize frame like a server one. */
 	static void nativeResize(void* userdata, SDL_WindowID id, int moveType, bool end);
 	SdlContext* _context;
+	SdlRailTray _tray;
+	uint64_t _trayMenuUntil = 0; /* a tray menu may arrive with no visible parent window */
+	SDL_Point _trayMenuPoint{};
+	std::string _trayMenuToken;
+	uint64_t _trayActivateUntil = 0;
+	SdlRailTray::Key _trayActivateKey{};
+	std::string _trayActivationToken;
+	std::map<SdlRailTray::Key, SdlRailIcon> _trayIcons;
 	RailClientContext* _rail = nullptr;
 	/* Written on the RDP thread (RemoteApp mode toggles), read lock-free on the main thread. */
 	std::atomic<bool> _enabled = false;
 	std::atomic<uint32_t> _pointerEpoch = 0;
 	bool _refreshSent = false; /* one full RefreshRect per connection, at first window realize */
 	std::atomic<bool> _appStarted = false;
+	uint32_t _executeSequence = 0;
 	/* The desktop window may show: RAIL started, a logon prompt, or the hold ran out. */
 	std::atomic<bool> _desktopReleased = false;
 	std::atomic<uint64_t> _desktopHoldUntil = 0; /* end of the logon desktop hold (ticks) */

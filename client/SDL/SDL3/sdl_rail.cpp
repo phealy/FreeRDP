@@ -17,6 +17,7 @@
  * limitations under the License.
  */
 #include <algorithm>
+#include <cmath>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -25,6 +26,12 @@
 #include <winpr/platform.h>
 #include <winpr/cast.h>
 #include <winpr/string.h>
+#include <winpr/json.h>
+#if !defined(_WIN32)
+#include <unistd.h>
+#include <cerrno>
+#include <cstdio>
+#endif
 
 #include <freerdp/freerdp.h>
 #include <freerdp/log.h>
@@ -36,10 +43,12 @@
 #include "sdl_rail.hpp"
 #include "sdl_context.hpp"
 #include "sdl_rail_platform.hpp"
+#include "sdl_wayland.hpp"
 #include "sdl_types.hpp"
 #include "sdl_utils.hpp"
 
 #define TAG CLIENT_TAG("sdl.rail")
+#define DIAG_TAG CLIENT_TAG("sdl.remoteapp.diag")
 
 /* The compositor runs the drag (Wayland); the client only tracks the size. */
 [[nodiscard]] static bool compositorDrag()
@@ -47,13 +56,50 @@
 	return railPlatformCaps().drag == RailDragModel::CompositorResize;
 }
 
-SdlRail::SdlRail(SdlContext* context) : _context(context)
+SdlRail::SdlRail(SdlContext* context)
+    : _context(context),
+      _tray(
+          [this](SdlRailTray::Key key, uint32_t message, const SDL_Point& point,
+		         const std::string& token)
+          {
+	          std::scoped_lock lock(_windowsLock);
+	          if (_rail && _rail->ClientNotifyEvent)
+	          {
+		          if (message == 0x7B || message == 0x205)
+		          {
+			          _trayMenuUntil = SDL_GetTicks() + 2000;
+			          _trayMenuPoint = sdl_wayland_tray_point(point);
+			          _trayMenuToken = token;
+		          }
+		          if (message == NIN_SELECT || message == WM_LBUTTONUP ||
+				      message == WM_LBUTTONDBLCLK)
+		          {
+			          _trayActivateUntil = SDL_GetTicks() + 2000;
+			          _trayActivateKey = key;
+			          _trayActivationToken = token;
+		          }
+		          const RAIL_NOTIFY_EVENT_ORDER event{ key.first, key.second, message };
+		          const UINT result = _rail->ClientNotifyEvent(_rail, &event);
+		          WLog_INFO(DIAG_TAG,
+				            "RDIAG notify id=%" PRIu32 " icon=%" PRIu32 " message=%" PRIu32
+				            " x=%d y=%d token=%d result=%" PRIu32,
+				            event.windowId, event.notifyIconId, message, point.x, point.y,
+				            !token.empty(), result);
+	          }
+          })
 {
+	std::ignore = WLog_SetLogLevel(WLog_Get(DIAG_TAG), WLOG_INFO);
+	WLog_INFO(DIAG_TAG, "RDIAG start version=14");
 }
 
 SdlRail::~SdlRail()
 {
 	railPlatformSetNativeLoopHandler({});
+	for (auto& [id, window] : _windows)
+		window.releaseWindow();
+	for (auto& [id, window] : _deadWindows)
+		window.releaseWindow();
+	sdl_wayland_cleanup();
 }
 
 SdlRail* SdlRail::get(rdpContext* context)
@@ -77,10 +123,65 @@ bool SdlRail::windowGeometry(uint64_t id, SDL_Window*& window, int& width, int& 
 	return true;
 }
 
+void SdlRail::visitVideoWindows(const std::function<void(uint64_t, SDL_Point, SdlWindow&)>& present)
+{
+	std::scoped_lock lock(_windowsLock);
+	for (auto& [id, window] : _windows)
+	{
+		if (window.isDeleted() || !window.videoWindow() || !window.renderer())
+			continue;
+		const auto rect = window.windowRect();
+		const auto origin = window.serverOrigin();
+		present(id, { rect.x - origin.x, rect.y - origin.y }, *window.videoWindow());
+	}
+}
+
 SdlRailWindow* SdlRail::getWindow(uint64_t id)
 {
 	auto it = _windows.find(id);
 	return (it == _windows.end()) ? nullptr : &it->second;
+}
+
+SdlRailWindow* SdlRail::resolveTrayWindow(SdlRailTray::Key key)
+{
+	if (auto* owner = resolveParent(key.first))
+		return owner;
+	SdlRailWindow* result = nullptr;
+	for (auto& [id, window] : _windows)
+	{
+		if (window.isDeleted() || !window.isVisible() || window.isPopup() ||
+		    !window.activatable() || window.owner() != 0)
+			continue;
+		if (result)
+			return nullptr;
+		result = &window;
+	}
+	return result;
+}
+
+void SdlRail::applyTrayActivation()
+{
+	if (_trayActivateUntil == 0 || SDL_GetTicks() >= _trayActivateUntil)
+		return;
+	auto* app = resolveTrayWindow(_trayActivateKey);
+	WLog_INFO(DIAG_TAG, "RDIAG activate owner=%" PRIu32 " resolved=%" PRIu32 " native=%d",
+	          _trayActivateKey.first, app ? static_cast<uint32_t>(app->id()) : 0,
+	          app && app->window());
+	if (!app || !app->window())
+		return;
+	auto* window = app->window();
+	const auto flags = SDL_GetWindowFlags(window);
+	if (flags & SDL_WINDOW_HIDDEN)
+		return;
+	if (flags & SDL_WINDOW_MINIMIZED)
+	{
+		std::ignore = SDL_RestoreWindow(window);
+		sendSystemCommand(app, SC_RESTORE);
+	}
+	if (!sdl_wayland_activate(window, _trayActivationToken))
+		std::ignore = SDL_RaiseWindow(window);
+	_trayActivateUntil = 0;
+	_trayActivationToken.clear();
 }
 
 SdlRailWindow* SdlRail::getWindowBySdlId(SDL_WindowID id)
@@ -131,10 +232,21 @@ SdlRailWindow* SdlRail::resolveParent(uint64_t ownerId)
 	return nullptr;
 }
 
-/* Pick a popup's parent app window: ownerWindowId -> geometric containment -> focused -> any app.
+/* Prefer relocated tray-menu ancestry, then app owner -> containment -> focused -> any app.
  */
 SdlRailWindow* SdlRail::resolvePopupParent(const SdlRailWindow& popup)
 {
+	for (const auto id : _zOrder)
+	{
+		auto* candidate = getWindow(id);
+		if (candidate && candidate->canAnchorTrayPopup(popup))
+			return candidate;
+	}
+	for (auto& [id, candidate] : _windows)
+	{
+		if (candidate.canAnchorTrayPopup(popup))
+			return &candidate;
+	}
 	SdlRailWindow* chosen = resolveParent(popup.owner());
 	if (!chosen)
 	{
@@ -225,7 +337,9 @@ void SdlRail::sendSystemCommand(SdlRailWindow* appWindow, uint16_t command)
 	RAIL_SYSCOMMAND_ORDER syscommand = {};
 	syscommand.windowId = static_cast<UINT32>(appWindow->id());
 	syscommand.command = command;
-	std::ignore = _rail->ClientSystemCommand(_rail, &syscommand);
+	const UINT result = _rail->ClientSystemCommand(_rail, &syscommand);
+	WLog_INFO(DIAG_TAG, "RDIAG syscommand id=%" PRIu32 " command=%" PRIu16 " result=%" PRIu32,
+	          syscommand.windowId, command, result);
 }
 
 void SdlRail::sendWorkArea(const SDL_Rect& local)
@@ -337,6 +451,14 @@ void SdlRail::handleClose(SDL_WindowID id)
 	auto* appWindow = getWindowBySdlId(id);
 	if (!appWindow || !appWindow->window())
 		return;
+	if (appWindow->isTrayPopup())
+	{
+		dismissTrayMenus();
+		appWindow->setVisible(false);
+		appWindow->releaseWindow();
+		_context->railWindowInfoChanged(appWindow->id());
+		return;
+	}
 	WLog_DBG(TAG, "local close id=0x%08" PRIx32 " -> SC_CLOSE",
 	         static_cast<UINT32>(appWindow->id()));
 	sendSystemCommand(appWindow, SC_CLOSE);
@@ -374,7 +496,23 @@ void SdlRail::handleFocus(SDL_WindowID id, bool gained)
 {
 	std::unique_lock lock(_windowsLock);
 	auto appWindow = getWindowBySdlId(id);
-	if (!appWindow || !appWindow->activatable() || !appWindow->window())
+	if (!appWindow || !appWindow->window())
+		return;
+	WLog_INFO(DIAG_TAG, "RDIAG focus id=%" PRIu32 " gained=%d tray_popup=%d visible=%d",
+	          static_cast<uint32_t>(appWindow->id()), gained, appWindow->isTrayPopup(),
+	          appWindow->isVisible());
+	if (!gained && appWindow->isTrayPopup() && appWindow->isVisible() && !appWindow->isDeleted())
+	{
+		if (auto* focused = SDL_GetKeyboardFocus())
+		{
+			if (auto* next = getWindowBySdlId(SDL_GetWindowID(focused));
+			    next && next->isTrayPopup())
+				return;
+		}
+		dismissTrayMenus();
+		return;
+	}
+	if (!appWindow->activatable())
 		return;
 
 	/* Ignore focus loss while dragging: mapping restore shadow frames can steal focus
@@ -407,6 +545,23 @@ void SdlRail::handleFocus(SDL_WindowID id, bool gained)
 	/* ClientActivate only. Do NOT SDL_RaiseWindow to avoid WM focus loops. */
 	const auto wid = static_cast<uint32_t>(appWindow->id());
 	sendClientActivate(wid, true);
+}
+
+void SdlRail::dismissTrayMenus()
+{
+	size_t count = 0;
+	for (const auto& [wid, window] : _windows)
+		if (window.isTrayPopup() && window.isVisible() && !window.isDeleted() &&
+		    !window.isLayered())
+			count++;
+	for (size_t n = 0; n < std::min(count, size_t{ 8 }); n++)
+	{
+		std::ignore = freerdp_input_send_keyboard_event_ex(_context->context()->input, TRUE, FALSE,
+		                                                   RDP_SCANCODE_ESCAPE);
+		std::ignore = freerdp_input_send_keyboard_event_ex(_context->context()->input, FALSE, FALSE,
+		                                                   RDP_SCANCODE_ESCAPE);
+	}
+	WLog_INFO(DIAG_TAG, "RDIAG dismiss count=%" PRIu64, static_cast<uint64_t>(count));
 }
 
 /* Send RAIL_ACTIVATE_ORDER and track the active window id. Caller holds _windowsLock. */
@@ -596,6 +751,7 @@ static uint64_t refreshRectTimer(rdpContext* ctx, [[maybe_unused]] void* userdat
 bool SdlRail::paint(SDL_Surface* primary, SDL_PixelFormat fallbackFormat,
                     const std::vector<SDL_Rect>& damage)
 {
+	_tray.process();
 	if (!_enabled)
 		return true;
 
@@ -818,15 +974,95 @@ bool SdlRail::paint(SDL_Surface* primary, SDL_PixelFormat fallbackFormat,
 			parent = chosen->window();
 			parentRect = chosen->outerRect(); /* the SDL window's on-screen geometry */
 		}
+		if (chosen && chosen->isTrayPopup())
+		{
+			if (const auto point = chosen->trayPopupChildPoint(popup.windowRect()))
+			{
+				popup.allowUnparentedPopup(point);
+				parent = nullptr;
+				parentRect = {};
+			}
+		}
+		else if (!popup.isTrayPopup() && !popup.isFrame() && !popup.isLayered() &&
+		         SDL_GetTicks() < _trayMenuUntil &&
+		         (!popup.window() || (SDL_GetWindowFlags(popup.window()) & SDL_WINDOW_HIDDEN)))
+		{
+			popup.allowUnparentedPopup(_trayMenuPoint, _trayMenuToken);
+			parent = nullptr;
+			parentRect = {};
+		}
+		if (popup.isTrayPopup())
+		{
+			parent = nullptr;
+			parentRect = {};
+		}
 		const bool realized = popup.window() != nullptr;
 		popup.paint(primary, fallbackFormat, damage, parent, parentRect);
-		if (!realized && popup.window())
+		if (realized != (popup.window() != nullptr))
 			_context->railWindowInfoChanged(popup.id());
 	}
 
+	exportWindowIdentities();
+	applyTrayActivation();
 	/* All live windows now have real X11 handles: realize the server's z-order. */
 	applyZOrder();
 	return true;
+}
+
+void SdlRail::exportWindowIdentities()
+{
+#if !defined(_WIN32)
+	if (!_windowIdentitiesDirty)
+		return;
+	const auto* path =
+	    SDL_GetEnvironmentVariable(SDL_GetEnvironment(), "AVD_REMOTEAPP_WINDOW_SNAPSHOT");
+	if (!path)
+		return;
+	std::unique_ptr<WINPR_JSON, decltype(&WINPR_JSON_Delete)> root(WINPR_JSON_CreateArray(),
+	                                                               WINPR_JSON_Delete);
+	if (!root)
+		return;
+	for (const auto& [id, window] : _windows)
+	{
+		const auto [appId, title] = window.launcherIdentity();
+		if (appId.empty())
+			continue;
+		auto* item = WINPR_JSON_CreateObject();
+		if (!item)
+			return;
+		if (!WINPR_JSON_AddStringToObject(item, "id", appId.c_str()) ||
+		    !WINPR_JSON_AddStringToObject(item, "title", title.c_str()) ||
+		    !WINPR_JSON_AddUIntegerToObject(item, "window", id) ||
+		    !WINPR_JSON_AddItemToArray(root.get(), item))
+		{
+			WINPR_JSON_Delete(item);
+			return;
+		}
+	}
+	std::unique_ptr<char, decltype(&free)> text(WINPR_JSON_PrintUnformatted(root.get()), free);
+	if (!text)
+		return;
+	std::string temporary = std::string(path) + ".XXXXXX";
+	const int fd = mkstemp(temporary.data());
+	if (fd < 0)
+		return;
+	size_t offset = 0;
+	const size_t length = strlen(text.get());
+	while (offset < length)
+	{
+		const auto written = write(fd, text.get() + offset, length - offset);
+		if (written < 0 && errno == EINTR)
+			continue;
+		if (written <= 0)
+			break;
+		offset += static_cast<size_t>(written);
+	}
+	const bool complete = close(fd) == 0 && offset == length;
+	if (complete && rename(temporary.c_str(), path) == 0)
+		_windowIdentitiesDirty = false;
+	else
+		std::ignore = unlink(temporary.c_str());
+#endif
 }
 
 /* Caller holds _windowsLock (main thread). */
@@ -913,6 +1149,11 @@ UINT SdlRail::updateWindowFromSurface(gdiGfxSurface* surface)
 		return CHANNEL_RC_OK;
 	appWindow->updateGfxSurface(surface->data, surface->scanline, w, h, rects, nbRects,
 	                            surface->format);
+	if (remapped)
+		WLog_INFO(DIAG_TAG,
+		          "RDIAG surface id=%" PRIu32 " surface=%" PRIu32 " w=%" PRIu32 " h=%" PRIu32
+		          " damage=%" PRIu32,
+		          static_cast<uint32_t>(surface->windowId), surface->surfaceId, w, h, nbRects);
 	region16_clear(&surface->invalidRegion);
 
 	(void)sdl_push_user_event(SDL_EVENT_USER_UPDATE);
@@ -1012,6 +1253,7 @@ bool SdlRail::uninit(WINPR_ATTR_UNUSED RailClientContext* rail)
 	std::unique_lock lock(_windowsLock);
 	_refreshSent = false;
 	_appStarted = false;
+	_executeSequence = 0;
 	/* Reset session and move state on reconnect. */
 	_localMove = {};
 	_sessionMargins = {};
@@ -1023,6 +1265,12 @@ bool SdlRail::uninit(WINPR_ATTR_UNUSED RailClientContext* rail)
 	_zOrderDirty = false;
 	_iconCache.clear();
 	_iconScratch = {};
+	_tray.clear();
+	_trayMenuUntil = 0;
+	_trayMenuToken.clear();
+	_trayActivateUntil = 0;
+	_trayActivationToken.clear();
+	_trayIcons.clear();
 	/* Mark windows for main-thread teardown. */
 	WLog_DBG(TAG, "RAIL channel uninit, marking %zu windows for main-thread teardown",
 	         _windows.size());
@@ -1051,6 +1299,9 @@ void SdlRail::registerUpdateCallbacks(rdpUpdate* update)
 	window->WindowIcon = SdlRail::window_icon;
 	window->WindowCachedIcon = SdlRail::window_cached_icon;
 	window->WindowDelete = SdlRail::window_delete;
+	window->NotifyIconCreate = SdlRail::notify_icon;
+	window->NotifyIconUpdate = SdlRail::notify_icon;
+	window->NotifyIconDelete = SdlRail::notify_icon_delete;
 	window->MonitoredDesktop = SdlRail::monitored_desktop;
 	window->NonMonitoredDesktop = SdlRail::non_monitored_desktop;
 }
@@ -1071,7 +1322,10 @@ UINT SdlRail::server_app_id(RailClientContext* context, const RAIL_GET_APPID_RES
 	{
 		std::unique_lock lock(rail->_windowsLock);
 		if (auto window = rail->getWindow(response->windowId))
+		{
 			window->setAppId(appId);
+			rail->_windowIdentitiesDirty = true;
+		}
 	}
 	free(appId);
 	(void)sdl_push_user_event(SDL_EVENT_USER_UPDATE);
@@ -1087,12 +1341,15 @@ UINT SdlRail::server_execute_result(RailClientContext* context,
 	if (!rail)
 		return CHANNEL_RC_OK; /* late order after disconnect */
 
+	const auto sequence = ++rail->_executeSequence;
+	WLog_INFO(DIAG_TAG, "RDIAG execute sequence=%" PRIu32 " result=%" PRIu16, sequence,
+	          execResult->execResult);
 	if (execResult->execResult != RAIL_EXEC_S_OK)
 	{
 		WLog_ERR(TAG, "RAIL exec error: execResult=0x%04" PRIx16 " rawResult=0x%08" PRIx32,
 		         execResult->execResult, execResult->rawResult);
-		if (!freerdp_settings_get_bool(rail->_context->context()->settings,
-		                               FreeRDP_RemoteApplicationExecFromPipe))
+		if ((sequence == 1) || !freerdp_settings_get_bool(rail->_context->context()->settings,
+		                                                  FreeRDP_RemoteApplicationExecFromPipe))
 			freerdp_abort_connect_context(rail->_context->context());
 	}
 	else
@@ -1108,6 +1365,9 @@ UINT SdlRail::server_local_move_size(RailClientContext* context,
 {
 	WINPR_ASSERT(context);
 	WINPR_ASSERT(localMoveSize);
+	WLog_INFO(DIAG_TAG, "RDIAG move_loop id=%" PRIu32 " start=%d type=%" PRIu16 " x=%d y=%d",
+	          localMoveSize->windowId, localMoveSize->isMoveSizeStart, localMoveSize->moveSizeType,
+	          localMoveSize->posX, localMoveSize->posY);
 
 	/* Start native move/resize to avoid dual-authority geometry races. */
 	if (localMoveSize->isMoveSizeStart && (localMoveSize->moveSizeType >= RAIL_WMSZ_LEFT) &&
@@ -1441,7 +1701,11 @@ void SdlRail::sendClientWindowMove(SdlRailWindow* appWindow, const SDL_Rect& ser
 	move.bottom = clampToInt16(y + serverRect.h + fm.h);
 	if (!_rail || !_rail->ClientWindowMove)
 		return;
-	if (_rail->ClientWindowMove(_rail, &move) != CHANNEL_RC_OK)
+	const UINT result = _rail->ClientWindowMove(_rail, &move);
+	WLog_INFO(DIAG_TAG,
+	          "RDIAG move id=%" PRIu32 " left=%d top=%d right=%d bottom=%d result=%" PRIu32,
+	          move.windowId, move.left, move.top, move.right, move.bottom, result);
+	if (result != CHANNEL_RC_OK)
 	{
 		WLog_WARN(TAG, "ClientWindowMove failed for RAIL window 0x%08" PRIx32, move.windowId);
 		return;
@@ -1551,7 +1815,16 @@ void SdlRail::syncGeometry(SDL_WindowID id)
 		return;
 	w->syncBorderInsets();
 	/* A new pixel density under a size we set: apply that size again. */
-	std::ignore = w->localSize();
+	const SDL_Point diagnosticSize = w->localSize();
+	WLog_INFO(DIAG_TAG,
+	          "RDIAG sync id=%" PRIu32
+	          " w=%d h=%d popup=%d max=%d min=%d local_move=%d loop=%d end=%d"
+	          " transition=%d restore=%d stale_insets=%d apply=%d",
+	          static_cast<uint32_t>(w->id()), diagnosticSize.x, diagnosticSize.y, w->isPopup(),
+	          w->effectivelyMaximized(), w->railMinimized(), w->localMoveActive(),
+	          _localMove.id == static_cast<uint32_t>(w->id()), w->loopEndPending(),
+	          w->stateTransitionPending(), w->awaitingRestoreRect(), w->insetsStale(),
+	          w->geomApplyPending());
 	if (w->takeDensityChange())
 	{
 		if (!sdl_push_user_event(SDL_EVENT_USER_UPDATE))
@@ -1610,11 +1883,9 @@ void SdlRail::syncGeometry(SDL_WindowID id)
 	/* Drop transient echo events while client geometry application is in flight. */
 	if (w->geomApplyPending())
 	{
-		/* Allow live Wayland compositor resize to advance beyond in-flight apply. A tile
-		 * keeps the compositor's size. */
-		const bool overtaken = !posKnown && ((lw > vis.w) || (lh > vis.h) ||
-		                                     !railPlatformCaps().supportsMaximizedState);
-		if (!overtaken)
+		/* Wayland's current size can also shrink or be constrained by the compositor;
+		 * there are no position-only echoes to filter on that backend. */
+		if (posKnown)
 			return;
 		w->clearGeomApplyPending();
 	}
@@ -1944,6 +2215,8 @@ BOOL SdlRail::window_common(rdpContext* context, const WINDOW_ORDER_INFO* orderI
 
 	const UINT32 fieldFlags = orderInfo->fieldFlags;
 	std::unique_lock lock(rail->_windowsLock);
+	if (fieldFlags & (WINDOW_ORDER_STATE_NEW | WINDOW_ORDER_FIELD_TITLE | WINDOW_ORDER_FIELD_STYLE))
+		rail->_windowIdentitiesDirty = true;
 	auto appWindow = rail->getWindow(orderInfo->windowId);
 
 	if (fieldFlags & WINDOW_ORDER_STATE_NEW)
@@ -1992,6 +2265,17 @@ BOOL SdlRail::window_common(rdpContext* context, const WINDOW_ORDER_INFO* orderI
 	/* Show state first: a minimized window's rect is not a placement (updateWindowRect). */
 	if (fieldFlags & WINDOW_ORDER_FIELD_SHOW)
 		updateShowState(appWindow, orderInfo, windowState);
+	if (fieldFlags & (WINDOW_ORDER_FIELD_SHOW | WINDOW_ORDER_STATE_NEW))
+		WLog_INFO(DIAG_TAG,
+		          "RDIAG server_show id=%" PRIu32 " flags=%" PRIu32 " show=%" PRIu32
+		          " visible=%d owner=%" PRIu32 " style=%" PRIu32 " ex=%" PRIu32,
+		          orderInfo->windowId, fieldFlags,
+		          (fieldFlags & WINDOW_ORDER_FIELD_SHOW)
+		              ? static_cast<uint32_t>(windowState->showState)
+					  : 0,
+		          appWindow->isVisible(), appWindow->owner(),
+		          (fieldFlags & WINDOW_ORDER_FIELD_STYLE) ? windowState->style : 0,
+		          (fieldFlags & WINDOW_ORDER_FIELD_STYLE) ? windowState->extendedStyle : 0);
 
 	if (fieldFlags & (WINDOW_ORDER_FIELD_WND_OFFSET | WINDOW_ORDER_FIELD_WND_SIZE))
 	{
@@ -2009,6 +2293,8 @@ BOOL SdlRail::window_common(rdpContext* context, const WINDOW_ORDER_INFO* orderI
 		WLog_VRB(TAG, "server geom id=0x%08" PRIx32 " rect=%d,%d %dx%d", orderInfo->windowId, r.x,
 		         r.y, r.w, r.h);
 		appWindow->updateWindowRect(r);
+		WLog_INFO(DIAG_TAG, "RDIAG server_geom id=%" PRIu32 " x=%d y=%d w=%d h=%d",
+		          orderInfo->windowId, r.x, r.y, r.w, r.h);
 		rail->_context->railWindowInfoChanged(orderInfo->windowId);
 		SDL_Rect intended = {};
 		if (appWindow->learnMoveFrame(r, intended))
@@ -2043,6 +2329,13 @@ BOOL SdlRail::window_common(rdpContext* context, const WINDOW_ORDER_INFO* orderI
 	}
 	if (fieldFlags & WINDOW_ORDER_FIELD_VISIBILITY)
 		updateVisRects(appWindow, orderInfo, windowState);
+
+	if ((fieldFlags & WINDOW_ORDER_STATE_NEW) && rail->_trayIcons.size() == 1)
+	{
+		const auto& [key, icon] = *rail->_trayIcons.begin();
+		if (rail->resolveTrayWindow(key) == appWindow)
+			appWindow->setFallbackIcon(icon);
+	}
 
 	/* Wake the main thread to create/move/show/paint the SDL window(s). */
 	(void)sdl_push_user_event(SDL_EVENT_USER_UPDATE);
@@ -2089,6 +2382,58 @@ static bool convertRailIcon(const ICON_INFO* info, SdlRailIcon& icon)
 		return false;
 	}
 	return true;
+}
+
+BOOL SdlRail::notify_icon(rdpContext* context, const WINDOW_ORDER_INFO* orderInfo,
+                          const NOTIFY_ICON_STATE_ORDER* state)
+{
+	auto* rail = SdlRail::get(context);
+	if (!rail)
+		return FALSE;
+	const auto flags = orderInfo->fieldFlags;
+	std::unique_lock lock(rail->_windowsLock);
+	SdlRailIcon* icon = nullptr;
+	if (flags & WINDOW_ORDER_ICON)
+	{
+		icon = rail->iconCacheLookup(state->icon.cacheId, state->icon.cacheEntry);
+		if (icon && !convertRailIcon(&state->icon, *icon))
+			icon = nullptr;
+	}
+	else if (flags & WINDOW_ORDER_CACHED_ICON)
+		icon = rail->iconCacheLookup(state->cachedIcon.cacheId, state->cachedIcon.cacheEntry);
+	const SdlRailTray::Key key{ orderInfo->windowId, orderInfo->notifyIconId };
+	if (icon && !icon->bgra.empty() &&
+	    (rail->_trayIcons.count(key) || rail->_trayIcons.size() < 512))
+	{
+		rail->_trayIcons[key] = *icon;
+		if (auto* window = rail->resolveTrayWindow(key))
+			window->setFallbackIcon(*icon);
+	}
+	char* title = nullptr;
+	if (flags & WINDOW_ORDER_FIELD_NOTIFY_TIP)
+		title = ConvertWCharNToUtf8Alloc(reinterpret_cast<const WCHAR*>(state->toolTip.string),
+		                                 state->toolTip.length / sizeof(WCHAR), nullptr);
+	const bool hidden = (state->state & 1) != 0; /* NIS_HIDDEN */
+	rail->_tray.update({ orderInfo->windowId, orderInfo->notifyIconId },
+	                   (flags & WINDOW_ORDER_STATE_NEW) != 0, title, icon,
+	                   (flags & WINDOW_ORDER_FIELD_NOTIFY_VERSION) ? &state->version : nullptr,
+	                   (flags & WINDOW_ORDER_FIELD_NOTIFY_STATE) ? &hidden : nullptr);
+	free(title);
+	(void)sdl_push_user_event(SDL_EVENT_USER_UPDATE);
+	return TRUE;
+}
+
+BOOL SdlRail::notify_icon_delete(rdpContext* context, const WINDOW_ORDER_INFO* orderInfo)
+{
+	auto* rail = SdlRail::get(context);
+	if (!rail)
+		return FALSE;
+	std::unique_lock lock(rail->_windowsLock);
+	const SdlRailTray::Key key{ orderInfo->windowId, orderInfo->notifyIconId };
+	rail->_tray.remove(key);
+	rail->_trayIcons.erase(key);
+	(void)sdl_push_user_event(SDL_EVENT_USER_UPDATE);
+	return TRUE;
 }
 
 BOOL SdlRail::window_icon(rdpContext* context, const WINDOW_ORDER_INFO* orderInfo,
@@ -2164,6 +2509,7 @@ BOOL SdlRail::window_delete(rdpContext* context, const WINDOW_ORDER_INFO* orderI
 	if (appWindow)
 	{
 		WLog_DBG(TAG, "window delete id=0x%08" PRIx32, orderInfo->windowId);
+		rail->_windowIdentitiesDirty = true;
 		appWindow->markDeleted();
 		rail->_context->railWindowInfoChanged(orderInfo->windowId);
 	}

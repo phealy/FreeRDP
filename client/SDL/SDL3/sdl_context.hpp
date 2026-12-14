@@ -337,6 +337,8 @@ class SdlContext
 		bool alpha = false;
 		IWTSBitmapRendererCallback* callback = nullptr; /* a reference */
 		SDL_Rect target{};                              /* last OnTargetSizeChanged */
+		int presentationState = -1;
+		UINT64 presentationWindow = 0;
 	};
 	void renderersChanged();
 	std::mutex _rendererLock;
