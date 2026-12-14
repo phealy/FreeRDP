@@ -509,6 +509,10 @@ bool sdl_wayland_set_app_id(SDL_Window* window, const char* appId)
 		return false;
 
 	xdg_toplevel_set_app_id(toplevel, appId);
+	auto* display = static_cast<wl_display*>(SDL_GetPointerProperty(
+	    SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER, nullptr));
+	if (display)
+		std::ignore = wl_display_flush(display);
 	return true;
 }
 

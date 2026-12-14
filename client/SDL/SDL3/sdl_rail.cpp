@@ -26,6 +26,12 @@
 #include <winpr/platform.h>
 #include <winpr/cast.h>
 #include <winpr/string.h>
+#include <winpr/json.h>
+#if !defined(_WIN32)
+#include <unistd.h>
+#include <cerrno>
+#include <cstdio>
+#endif
 
 #include <freerdp/freerdp.h>
 #include <freerdp/log.h>
@@ -973,9 +979,66 @@ bool SdlRail::paint(SDL_Surface* primary, SDL_PixelFormat fallbackFormat,
 	}
 
 	applyTrayActivation();
+	exportWindowIdentities();
 	/* All live windows now have real X11 handles: realize the server's z-order. */
 	applyZOrder();
 	return true;
+}
+
+void SdlRail::exportWindowIdentities()
+{
+#if !defined(_WIN32)
+	if (!_windowIdentitiesDirty)
+		return;
+	const auto* path =
+	    SDL_GetEnvironmentVariable(SDL_GetEnvironment(), "AVD_REMOTEAPP_WINDOW_SNAPSHOT");
+	if (!path)
+		return;
+	std::unique_ptr<WINPR_JSON, decltype(&WINPR_JSON_Delete)> root(WINPR_JSON_CreateArray(),
+	                                                               WINPR_JSON_Delete);
+	if (!root)
+		return;
+	for (const auto& [id, window] : _windows)
+	{
+		const auto [appId, title] = window.launcherIdentity();
+		if (appId.empty())
+			continue;
+		auto* item = WINPR_JSON_CreateObject();
+		if (!item)
+			return;
+		if (!WINPR_JSON_AddStringToObject(item, "id", appId.c_str()) ||
+		    !WINPR_JSON_AddStringToObject(item, "title", title.c_str()) ||
+		    !WINPR_JSON_AddUIntegerToObject(item, "window", id) ||
+		    !WINPR_JSON_AddItemToArray(root.get(), item))
+		{
+			WINPR_JSON_Delete(item);
+			return;
+		}
+	}
+	std::unique_ptr<char, decltype(&free)> text(WINPR_JSON_PrintUnformatted(root.get()), free);
+	if (!text)
+		return;
+	std::string temporary = std::string(path) + ".XXXXXX";
+	const int fd = mkstemp(temporary.data());
+	if (fd < 0)
+		return;
+	size_t offset = 0;
+	const size_t length = strlen(text.get());
+	while (offset < length)
+	{
+		const auto written = write(fd, text.get() + offset, length - offset);
+		if (written < 0 && errno == EINTR)
+			continue;
+		if (written <= 0)
+			break;
+		offset += static_cast<size_t>(written);
+	}
+	const bool complete = close(fd) == 0 && offset == length;
+	if (complete && rename(temporary.c_str(), path) == 0)
+		_windowIdentitiesDirty = false;
+	else
+		std::ignore = unlink(temporary.c_str());
+#endif
 }
 
 /* Caller holds _windowsLock (main thread). */
@@ -1229,7 +1292,10 @@ UINT SdlRail::server_app_id(RailClientContext* context, const RAIL_GET_APPID_RES
 	{
 		std::unique_lock lock(rail->_windowsLock);
 		if (auto window = rail->getWindow(response->windowId))
+		{
 			window->setAppId(appId);
+			rail->_windowIdentitiesDirty = true;
+		}
 	}
 	free(appId);
 	(void)sdl_push_user_event(SDL_EVENT_USER_UPDATE);
@@ -2157,6 +2223,8 @@ BOOL SdlRail::window_common(rdpContext* context, const WINDOW_ORDER_INFO* orderI
 
 	const UINT32 fieldFlags = orderInfo->fieldFlags;
 	std::unique_lock lock(rail->_windowsLock);
+	if (fieldFlags & (WINDOW_ORDER_STATE_NEW | WINDOW_ORDER_FIELD_TITLE | WINDOW_ORDER_FIELD_STYLE))
+		rail->_windowIdentitiesDirty = true;
 	auto appWindow = rail->getWindow(orderInfo->windowId);
 
 	if (fieldFlags & WINDOW_ORDER_STATE_NEW)
@@ -2436,6 +2504,7 @@ BOOL SdlRail::window_delete(rdpContext* context, const WINDOW_ORDER_INFO* orderI
 	if (appWindow)
 	{
 		WLog_DBG(TAG, "window delete id=0x%08" PRIx32, orderInfo->windowId);
+		rail->_windowIdentitiesDirty = true;
 		appWindow->markDeleted();
 		rail->_context->railWindowInfoChanged(orderInfo->windowId);
 	}
