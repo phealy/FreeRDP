@@ -1,5 +1,12 @@
 # AAD auth helper protocol
 
+When `/azure:auth-helper:<path>` explicitly configures a helper, that helper
+retains ownership of account selection even in builds with `WITH_SSO_MIB=ON`.
+The native identity-broker wrapper is not installed for that client. Without an
+explicit helper (including an empty helper setting), standalone broker SSO and
+its existing fallback remain available. Helper capability negotiation, legacy
+navigation and interactive fallback are unchanged.
+
 This document describes the JSON-RPC protocol spoken between FreeRDP and an AAD auth helper
 subprocess, over a dedicated pair of pipes (not stdin/stdout — see [Transport](#transport)). The
 protocol is helper-implementation-agnostic — any binary that speaks it can be pointed to via

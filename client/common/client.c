@@ -324,7 +324,10 @@ int freerdp_client_start(rdpContext* context)
 	}
 
 #ifdef WITH_SSO_MIB
-	if (requireRdpClientContext(context))
+	/* An explicit helper owns account selection; never preempt it with the
+	 * broker's default account. Autodetected helpers still follow broker SSO. */
+	const char* helper = freerdp_settings_get_string(context->settings, FreeRDP_AadAuthHelper);
+	if (requireRdpClientContext(context) && (!helper || !helper[0]))
 	{
 		rdpClientContext* client_context = (rdpClientContext*)context;
 		client_context->mibClientWrapper = sso_mib_new(context);
