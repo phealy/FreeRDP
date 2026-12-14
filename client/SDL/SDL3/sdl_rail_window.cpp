@@ -22,6 +22,10 @@
 #include <map>
 #include <string>
 #include <utility>
+#include <winpr/custom-crypto.h>
+#include <winpr/string.h>
+#include <winpr/print.h>
+#include <cctype>
 
 #include <freerdp/codec/color.h>
 #include <freerdp/log.h>
@@ -33,6 +37,7 @@
 #include "sdl_utils.hpp"
 #include "sdl_wayland.hpp"
 #include "sdl_window.hpp"
+#include "sdl_x11.hpp"
 
 #define TAG CLIENT_TAG("sdl.rail.window")
 
@@ -91,6 +96,14 @@ static bool regionIsBlank(const uint8_t* base, uint32_t stride, const SDL_Rect& 
 
 SdlRailWindow::SdlRailWindow(uint64_t id, const SDL_Rect& rect) : _id(id), _windowRect(rect)
 {
+	if (sdl::utils::isWaylandDriver())
+	{
+		if (const auto* sandbox = SDL_GetEnvironmentVariable(SDL_GetEnvironment(), "FLATPAK_ID"))
+		{
+			_appId = std::string(sandbox) + ".remoteapp." + std::to_string(id);
+			_appIdDirty = true;
+		}
+	}
 }
 
 /* Out of line: SdlWindow is only forward-declared in the header. */
@@ -1128,8 +1141,46 @@ void SdlRailWindow::setTitle(const std::string& title)
 void SdlRailWindow::setAppId(const std::string& appId)
 {
 	std::unique_lock lock(_gfxLock);
+	if (appId.empty())
+		return;
 	_appId = appId;
-	_appIdDirty = !appId.empty();
+	_serverAppId = true;
+	const auto* scope =
+	    SDL_GetEnvironmentVariable(SDL_GetEnvironment(), "AVD_REMOTEAPP_ID_NAMESPACE");
+	if (scope && strlen(scope) == 32 &&
+	    std::string(scope).find_first_not_of("0123456789abcdef") == std::string::npos)
+	{
+		BYTE digest[32]{};
+		char hex[65]{};
+		if (winpr_Digest(WINPR_MD_SHA256, reinterpret_cast<const BYTE*>(appId.data()), appId.size(),
+		                 digest, sizeof(digest)) &&
+		    winpr_BinToHexStringBuffer(digest, sizeof(digest), hex, sizeof(hex), FALSE) == 64)
+		{
+			for (auto& value : hex)
+				value = static_cast<char>(std::tolower(static_cast<unsigned char>(value)));
+			const auto* sandbox = SDL_GetEnvironmentVariable(SDL_GetEnvironment(), "FLATPAK_ID");
+			_appId = std::string(sandbox ? sandbox : "io.github.shakeelosmani.avd_feed_connect") +
+			         ".remoteapp." + scope + "." + hex;
+		}
+	}
+	if (sdl::utils::isWaylandDriver())
+	{
+		if (const auto* sandbox = SDL_GetEnvironmentVariable(SDL_GetEnvironment(), "FLATPAK_ID"))
+		{
+			const std::string prefix = std::string(sandbox) + ".";
+			if (_appId.compare(0, prefix.size(), prefix) != 0)
+				_appId = prefix + "remoteapp." + appId;
+		}
+	}
+	_appIdDirty = true;
+}
+
+std::pair<std::string, std::string> SdlRailWindow::launcherIdentity() const
+{
+	std::unique_lock lock(_gfxLock);
+	if (!_serverAppId || _isPopup || _deleted)
+		return {};
+	return { _appId, _title };
 }
 
 void SdlRailWindow::setVisible(bool visible)
@@ -1535,7 +1586,9 @@ bool SdlRailWindow::reconcile(SDL_Window* parent, const SDL_Rect& parentRect)
 	{
 		/* The app_id can arrive after the window was created, and SDL sets its own on every show:
 		 * apply ours again, retrying until the xdg_toplevel exists. */
-		if ((_isPopup && !_fullscreen) || !sdl::utils::isWaylandDriver() ||
+		if ((_isPopup && !_fullscreen) ||
+		    (sdl::utils::isX11Driver() && sdl_x11_set_app_id(_win->window(), _appId.c_str())) ||
+		    (!sdl::utils::isWaylandDriver() && !sdl::utils::isX11Driver()) ||
 		    sdl_wayland_set_app_id(_win->window(), _appId.c_str()))
 			_appIdDirty = false;
 	}
@@ -1548,7 +1601,30 @@ bool SdlRailWindow::reconcile(SDL_Window* parent, const SDL_Rect& parentRect)
 			    _icon.bgra.data(), static_cast<int>(_icon.w * 4));
 			if (s)
 			{
-				if (!SDL_SetWindowIcon(_win->window(), s))
+				const auto* path =
+				    SDL_GetEnvironmentVariable(SDL_GetEnvironment(), "AVD_REMOTEAPP_ICON_BADGE");
+				SDL_Surface* badge = path ? SDL_LoadBMP(path) : nullptr;
+				if (badge)
+				{
+					SDL_Surface* composed = SDL_DuplicateSurface(s);
+					const int edge = std::max(1, std::min(s->w, s->h) * 45 / 100);
+					const SDL_Rect corner{ s->w - edge, s->h - edge, edge, edge };
+					if (composed && SDL_SetSurfaceBlendMode(badge, SDL_BLENDMODE_BLEND) &&
+					    SDL_BlitSurfaceScaled(badge, nullptr, composed, &corner,
+					                          SDL_SCALEMODE_LINEAR))
+					{
+						SDL_DestroySurface(s);
+						s = composed;
+					}
+					else
+						SDL_DestroySurface(composed);
+					SDL_DestroySurface(badge);
+				}
+				const bool iconSet = SDL_SetWindowIcon(_win->window(), s);
+				WLog_INFO(CLIENT_TAG("sdl.remoteapp.diag"),
+				          "RDIAG icon id=%" PRIu32 " result=%d w=%d h=%d",
+				          static_cast<uint32_t>(_id), iconSet, s->w, s->h);
+				if (!iconSet)
 					WLog_WARN(TAG, "SDL_SetWindowIcon failed for window 0x%08" PRIx32 ": %s",
 					          static_cast<uint32_t>(_id), SDL_GetError());
 				SDL_DestroySurface(s);
@@ -1573,6 +1649,8 @@ bool SdlRailWindow::reconcile(SDL_Window* parent, const SDL_Rect& parentRect)
 		}
 		if (SDL_ShowWindow(_win->window()) && (_shownAt == 0))
 			_shownAt = SDL_GetTicks();
+		if (_appIdDirty && sdl_wayland_set_app_id(_win->window(), _appId.c_str()))
+			_appIdDirty = false;
 	}
 	return true;
 }
@@ -1848,6 +1926,8 @@ bool SdlRailWindow::paint(SDL_Surface* primary, SDL_PixelFormat fallbackFormat,
 			if (_shownAt == 0)
 				_shownAt = SDL_GetTicks();
 		}
+		if (_appIdDirty && sdl_wayland_set_app_id(_win->window(), _appId.c_str()))
+			_appIdDirty = false;
 		/* Reassert target position after show to override stale events. */
 		if (_isPopup && parent)
 		{

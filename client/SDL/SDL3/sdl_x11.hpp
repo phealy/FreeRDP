@@ -26,6 +26,7 @@
 
 /* Check if an X11 compositing manager is active. */
 [[nodiscard]] bool sdl_x11_has_compositor();
+bool sdl_x11_set_app_id(SDL_Window* window, const char* appId);
 
 /* Start native interactive window move/resize via _NET_WM_MOVERESIZE. */
 bool sdl_x11_begin_move_size(SDL_Window* window, int netDirection);
