@@ -41,3 +41,12 @@ foreach(test ${${MODULE_PREFIX}_TESTS})
 endforeach()
 
 set_property(TARGET ${MODULE_NAME} PROPERTY FOLDER "FreeRDP/Client/Test")
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CHANNEL_RAIL_CLIENT)
+  add_executable(TestClientRailIpc TestClientRailIpc.c)
+  target_link_libraries(TestClientRailIpc PRIVATE freerdp-client freerdp winpr)
+  target_link_options(TestClientRailIpc PRIVATE "-Wl,--wrap=freerdp_get_state")
+  set_target_properties(TestClientRailIpc PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${TESTING_OUTPUT_DIRECTORY}")
+  add_test(NAME TestClientRailIpc COMMAND TestClientRailIpc)
+  set_tests_properties(TestClientRailIpc PROPERTIES TIMEOUT 10)
+endif()
