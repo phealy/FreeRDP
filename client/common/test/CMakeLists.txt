@@ -18,6 +18,9 @@ set(${MODULE_PREFIX}_TESTS
 if(BUILD_TESTING_INTERNAL)
   list(APPEND ${MODULE_PREFIX}_TESTS TestClientTouch.c)
 endif()
+if(UNIX AND WITH_AAD)
+  list(APPEND ${MODULE_PREFIX}_TESTS TestClientAadAuthHelper.c)
+endif()
 
 set(FUZZERS TestFuzzClientRdpFile.c)
 
@@ -38,6 +41,14 @@ set_target_properties(${MODULE_NAME} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${TEST
 foreach(test ${${MODULE_PREFIX}_TESTS})
   get_filename_component(TestName ${test} NAME_WE)
   add_test(NAME ${TestName} COMMAND ${MODULE_NAME} ${TestName})
+  if(TestName STREQUAL "TestClientAadAuthHelper")
+    set_tests_properties(${TestName} PROPERTIES TIMEOUT 20)
+  endif()
 endforeach()
 
 set_property(TARGET ${MODULE_NAME} PROPERTY FOLDER "FreeRDP/Client/Test")
+
+if(UNIX AND WITH_AAD)
+  add_test(NAME TestClientAadAuthHelperDeadline COMMAND ${MODULE_NAME} TestClientAadAuthHelper --deadline)
+  set_tests_properties(TestClientAadAuthHelperDeadline PROPERTIES TIMEOUT 130)
+endif()

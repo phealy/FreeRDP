@@ -28,6 +28,7 @@
 #include <winpr/pipe.h>
 #include <winpr/string.h>
 #include <winpr/synch.h>
+#include <winpr/sysinfo.h>
 #include <winpr/thread.h>
 #include <winpr/library.h>
 #include <winpr/path.h>
@@ -52,7 +53,12 @@ struct AadAuthHelper
 
 	char* exe;
 	char* userAgent;
+	BOOL acquireToken;
+	BOOL tokenRequest;
 };
+
+#define AAD_TOKEN_MAX_MESSAGE 65536U
+#define AAD_TOKEN_TIMEOUT 120000U
 
 WINPR_ATTR_MALLOC(free, 1)
 static char* aad_auth_helper_detect_helper(void);
@@ -115,6 +121,24 @@ static char* build_shutdown_request(UINT32 id)
 	          WINPR_JSON_AddIntegerToObject(obj, "id", id) &&
 	          WINPR_JSON_AddStringToObject(obj, "method", "shutdown");
 
+	char* str = ok ? WINPR_JSON_PrintUnformatted(obj) : nullptr;
+	WINPR_JSON_Delete(obj);
+	return str;
+}
+
+WINPR_ATTR_MALLOC(free, 1)
+static char* build_token_request(UINT32 id, const char* scope, const char* req_cnf)
+{
+	WINPR_JSON* obj = WINPR_JSON_CreateObject();
+	if (!obj)
+		return nullptr;
+	BOOL ok = WINPR_JSON_AddStringToObject(obj, "jsonrpc", "2.0") &&
+	          WINPR_JSON_AddIntegerToObject(obj, "id", id) &&
+	          WINPR_JSON_AddStringToObject(obj, "method", "acquire_token");
+	WINPR_JSON* params = ok ? WINPR_JSON_AddObjectToObject(obj, "params") : nullptr;
+	ok = ok && params && WINPR_JSON_AddStringToObject(params, "scope", scope) &&
+	     WINPR_JSON_AddStringToObject(params, "req_cnf", req_cnf) &&
+	     WINPR_JSON_AddIntegerToObject(params, "timeout_ms", AAD_TOKEN_TIMEOUT);
 	char* str = ok ? WINPR_JSON_PrintUnformatted(obj) : nullptr;
 	WINPR_JSON_Delete(obj);
 	return str;
@@ -193,6 +217,7 @@ static char* linebuf_extract(AadAuthHelper* helper)
 	const size_t consumed = lineLen + 1;
 	const size_t remaining = helper->bufLen - consumed;
 	memmove(helper->buf, helper->buf + consumed, remaining);
+	SecureZeroMemory(helper->buf + remaining, consumed);
 	helper->bufLen = remaining;
 	return line;
 }
@@ -215,6 +240,11 @@ static char* helper_read_line(AadAuthHelper* helper)
 			WLog_ERR(TAG, "aad-auth-helper: helper pipe closed or read error");
 			return nullptr;
 		}
+		if (helper->tokenRequest && (helper->bufLen + dwRead > AAD_TOKEN_MAX_MESSAGE))
+		{
+			SecureZeroMemory(chunk, sizeof(chunk));
+			return nullptr;
+		}
 
 		BYTE* nbuf = realloc(helper->buf, helper->bufLen + dwRead);
 		if (!nbuf)
@@ -222,6 +252,7 @@ static char* helper_read_line(AadAuthHelper* helper)
 		helper->buf = nbuf;
 		memcpy(helper->buf + helper->bufLen, chunk, dwRead);
 		helper->bufLen += dwRead;
+		SecureZeroMemory(chunk, sizeof(chunk));
 
 		line = linebuf_extract(helper);
 		if (line)
@@ -242,7 +273,7 @@ static WINPR_JSON* wait_for_response(AadAuthHelper* helper, UINT32 expectedId)
 			return nullptr;
 
 		WINPR_JSON* msg = WINPR_JSON_Parse(line);
-		free(line);
+		winpr_zfree(line);
 		if (!msg)
 		{
 			WLog_WARN(TAG, "aad-auth-helper: ignoring malformed line from helper");
@@ -278,6 +309,48 @@ static WINPR_JSON* wait_for_response(AadAuthHelper* helper, UINT32 expectedId)
 
 		return msg;
 	}
+}
+
+typedef struct
+{
+	AadAuthHelper* helper;
+	UINT32 id;
+	const char* request;
+	WINPR_JSON* response;
+} TokenResponse;
+
+static DWORD WINAPI exchange_token(void* arg)
+{
+	TokenResponse* response = arg;
+	if (helper_write_line(response->helper, response->request))
+		response->response = wait_for_response(response->helper, response->id);
+	return 0;
+}
+
+WINPR_ATTR_MALLOC(WINPR_JSON_Delete, 1)
+static WINPR_JSON* wait_for_token_response(AadAuthHelper* helper, UINT32 id, const char* request)
+{
+	TokenResponse response = { .helper = helper, .id = id, .request = request };
+	HANDLE thread = CreateThread(nullptr, 0, exchange_token, &response, 0, nullptr);
+	if (!thread)
+		return nullptr;
+	const UINT64 deadline = GetTickCount64() + AAD_TOKEN_TIMEOUT;
+	DWORD status = WAIT_FAILED;
+	do
+	{
+		status = WaitForSingleObject(thread, 100);
+	} while ((status == WAIT_TIMEOUT) && (GetTickCount64() < deadline) &&
+	         !freerdp_shall_disconnect_context(&helper->context->context));
+	if (status != WAIT_OBJECT_0)
+	{
+		/* Closing the writer process releases the blocking reader before its stack goes away. */
+		(void)TerminateProcess(helper->hProcess, 1);
+		(void)WaitForSingleObject(thread, INFINITE);
+		WINPR_JSON_Delete(response.response);
+		response.response = nullptr;
+	}
+	(void)CloseHandle(thread);
+	return response.response;
 }
 
 static void updateBoolFromConfig(WINPR_JSON* obj, const char* what, BOOL* pVal)
@@ -549,6 +622,11 @@ cleanup:
 		{
 			WINPR_JSON* resp = wait_for_response(helper, id);
 			ok = resp && WINPR_JSON_HasObjectItem(resp, "result");
+			WINPR_JSON* result = WINPR_JSON_GetObjectItemCaseSensitive(resp, "result");
+			WINPR_JSON* capabilities =
+			    WINPR_JSON_GetObjectItemCaseSensitive(result, "capabilities");
+			helper->acquireToken = WINPR_JSON_IsTrue(
+			    WINPR_JSON_GetObjectItemCaseSensitive(capabilities, "acquire_token"));
 			if (resp)
 				WINPR_JSON_Delete(resp);
 		}
@@ -684,10 +762,53 @@ void aad_auth_helper_stop(AadAuthHelper* helper)
 	if (helper->hCmdOutRead)
 		(void)CloseHandle(helper->hCmdOutRead);
 
-	free(helper->buf);
+	winpr_znfree(helper->buf, helper->bufLen);
 	free(helper->exe);
 	free(helper->userAgent);
 	free(helper);
+}
+
+WINPR_ATTR_NODISCARD
+static BOOL aad_auth_helper_acquire_token(AadAuthHelper* helper, const char* scope,
+                                          const char* req_cnf, char** token)
+{
+	const UINT32 id = ++helper->nextId;
+	char* request = build_token_request(id, scope, req_cnf);
+	if (!request)
+		return FALSE;
+	helper->tokenRequest = TRUE;
+	WINPR_JSON* response = (strlen(request) <= AAD_TOKEN_MAX_MESSAGE)
+	                           ? wait_for_token_response(helper, id, request)
+	                           : nullptr;
+	helper->tokenRequest = FALSE;
+	free(request);
+	if (!response)
+	{
+		(void)TerminateProcess(helper->hProcess, 1);
+		(void)WaitForSingleObject(helper->hProcess, INFINITE);
+		return FALSE;
+	}
+	WINPR_JSON* error = WINPR_JSON_GetObjectItemCaseSensitive(response, "error");
+	const char* message =
+	    WINPR_JSON_GetStringValue(WINPR_JSON_GetObjectItemCaseSensitive(error, "message"));
+	if (message && (strcmp(message, "user_cancelled") == 0))
+		freerdp_abort_connect_context(&helper->context->context);
+	WINPR_JSON* result =
+	    error ? nullptr : WINPR_JSON_GetObjectItemCaseSensitive(response, "result");
+	const char* returnedScope =
+	    WINPR_JSON_GetStringValue(WINPR_JSON_GetObjectItemCaseSensitive(result, "scope"));
+	const char* returnedKey =
+	    WINPR_JSON_GetStringValue(WINPR_JSON_GetObjectItemCaseSensitive(result, "req_cnf"));
+	const char* access =
+	    WINPR_JSON_GetStringValue(WINPR_JSON_GetObjectItemCaseSensitive(result, "access_token"));
+	if (returnedScope && returnedKey && access && *access && (strcmp(returnedScope, scope) == 0) &&
+	    (strcmp(returnedKey, req_cnf) == 0) &&
+	    !freerdp_shall_disconnect_context(&helper->context->context))
+		*token = _strdup(access);
+	if (access)
+		SecureZeroMemory((void*)access, strlen(access));
+	WINPR_JSON_Delete(response);
+	return *token != nullptr;
 }
 
 WINPR_ATTR_MALLOC(winpr_zfree, 1)
@@ -780,6 +901,15 @@ static BOOL aad_auth_helper_get_rdsaad_access_token(AadAuthHelper* helper,
 
 	rdpClientContext* cctx = helper->context;
 	WINPR_ASSERT(cctx);
+
+	*token = nullptr;
+	if (helper->acquireToken && (tokenType == FREERDP_CLIENT_AAD_TOKEN_REQUEST))
+	{
+		if (aad_auth_helper_acquire_token(helper, scope, req_cnf, token))
+			return TRUE;
+		if (!aad_auth_helper_is_running(helper) || freerdp_shall_disconnect_context(&cctx->context))
+			return FALSE;
+	}
 
 	const char* title = "FreeRDP WebView - AAD access token";
 	if (requestType == FREERDP_CLIENT_AAD_AVD_AUTH_REQUEST)
