@@ -22,6 +22,13 @@ find_package(SDL3 REQUIRED)
 
 find_package(Threads REQUIRED)
 
+if(NOT WIN32 AND NOT APPLE AND NOT EMSCRIPTEN)
+  find_package(PkgConfig QUIET)
+  if(PkgConfig_FOUND)
+    pkg_check_modules(SDL_GIO QUIET IMPORTED_TARGET gio-2.0)
+  endif()
+endif()
+
 add_subdirectory(dialogs)
 set(SRCS
     sdl_types.hpp
@@ -66,6 +73,8 @@ set(SRCS
     sdl_rail_window.hpp
     sdl_rail_window.cpp
     sdl_rail_window_style.hpp
+    sdl_rail_tray.hpp
+    sdl_rail_tray.cpp
     sdl_wayland.hpp
     sdl_wayland.cpp
     sdl_win32.hpp
@@ -120,6 +129,23 @@ if(NOT WIN32 AND NOT APPLE)
     )
 
     set(WAYLAND_SRCS ${WAYLAND_SOURCE_NAME_NO_EXT}.c ${WAYLAND_SOURCE_NAME_NO_EXT}.h)
+    foreach(PROTOCOL wlr-layer-shell xdg-activation xdg-output)
+      if(PROTOCOL STREQUAL "wlr-layer-shell")
+        set(PROTOCOL_XML ${CMAKE_CURRENT_SOURCE_DIR}/protocols/wlr-layer-shell-unstable-v1.xml)
+      elseif(PROTOCOL STREQUAL "xdg-activation")
+        set(PROTOCOL_XML ${CMAKE_CURRENT_SOURCE_DIR}/protocols/xdg-activation-v1.xml)
+      else()
+        set(PROTOCOL_XML ${CMAKE_CURRENT_SOURCE_DIR}/protocols/xdg-output-unstable-v1.xml)
+      endif()
+      set(PROTOCOL_OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/wayland/${PROTOCOL}-client-protocol)
+      add_custom_command(
+        OUTPUT ${PROTOCOL_OUTPUT}.h ${PROTOCOL_OUTPUT}.c
+        COMMAND ${WAYLAND_SCANNER_BIN} client-header ${PROTOCOL_XML} ${PROTOCOL_OUTPUT}.h
+        COMMAND ${WAYLAND_SCANNER_BIN} private-code ${PROTOCOL_XML} ${PROTOCOL_OUTPUT}.c
+        DEPENDS ${PROTOCOL_XML}
+      )
+      list(APPEND WAYLAND_SRCS ${PROTOCOL_OUTPUT}.h ${PROTOCOL_OUTPUT}.c)
+    endforeach()
 
     # Silence warnings from generated files:
     # 1. compile without warnings
@@ -169,6 +195,10 @@ if(SDL_X11_NATIVE)
 endif()
 
 target_link_libraries(${MODULE_NAME} PRIVATE ${LIBS})
+if(SDL_GIO_FOUND)
+  target_compile_definitions(${MODULE_NAME} PRIVATE WITH_SDL_GIO_TRAY)
+  target_link_libraries(${MODULE_NAME} PRIVATE PkgConfig::SDL_GIO)
+endif()
 
 if(EMSCRIPTEN)
   # JavaScript side of the browser clipboard in sdl_clip.cpp and of the page's monitors in
@@ -202,6 +232,14 @@ installwithrpath(TARGETS ${MODULE_NAME} DESTINATION ${CMAKE_INSTALL_BINDIR} COMP
 install_freerdp_desktop("${MODULE_NAME}" "${SDL_CLIENT_UUID}")
 
 if(BUILD_TESTING_INTERNAL OR BUILD_TESTING)
+  if(SDL_GIO_FOUND)
+    add_executable(TestSDLRailTray test/TestSDLRailTray.cpp sdl_rail_tray.cpp sdl_utils.cpp)
+    target_compile_definitions(TestSDLRailTray PRIVATE WITH_SDL_GIO_TRAY)
+    target_link_libraries(TestSDLRailTray PRIVATE ${LIBS} PkgConfig::SDL_GIO)
+    set_target_properties(TestSDLRailTray PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${TESTING_OUTPUT_DIRECTORY}")
+    add_test(NAME TestSDLRailTray COMMAND ${TESTING_OUTPUT_DIRECTORY}/TestSDLRailTray)
+  endif()
+
 
   set(TestSDLRailWindow_SRCS ${SRCS})
   list(REMOVE_ITEM TestSDLRailWindow_SRCS sdl_freerdp.cpp)

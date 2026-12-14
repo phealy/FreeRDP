@@ -28,7 +28,8 @@
 #include <freerdp/utils/string.h>
 
 SdlWindow::SdlWindow(SDL_DisplayID id, const std::string& title, const SDL_Rect& rect,
-                     [[maybe_unused]] Uint32 flags, [[maybe_unused]] bool waylandInsets)
+                     [[maybe_unused]] Uint32 flags, [[maybe_unused]] bool waylandInsets,
+                     bool customWaylandRole)
     : _initialW(rect.w), _initialH(rect.h), _displayID(id)
 {
 	float pd = SDL_GetDisplayContentScale(id);
@@ -66,6 +67,13 @@ SdlWindow::SdlWindow(SDL_DisplayID id, const std::string& title, const SDL_Rect&
 		SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_WAYLAND_ENABLE_INSETS_BOOLEAN, true);
 #endif
 
+	if (customWaylandRole)
+	{
+		/* Renderer-driven recreation drops SDL's custom-role creation property. */
+		SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_OPENGL_BOOLEAN, true);
+		SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_WAYLAND_SURFACE_ROLE_CUSTOM_BOOLEAN,
+		                       true);
+	}
 	_window = SDL_CreateWindowWithProperties(props);
 	SDL_DestroyProperties(props);
 	SDL_SetHint(SDL_HINT_APP_NAME, "");
@@ -911,9 +919,9 @@ SdlWindow SdlWindow::create(SDL_DisplayID id, const std::string& title, Uint32 f
 }
 
 SdlWindow SdlWindow::create(SDL_DisplayID id, const std::string& title, Uint32 flags,
-                            const SDL_Rect& rect)
+                            const SDL_Rect& rect, bool customWaylandRole)
 {
-	return SdlWindow{ id, title, rect, flags, true };
+	return SdlWindow{ id, title, rect, flags, true, customWaylandRole };
 }
 
 /* Popup constructor: positioned relative to the parent origin. */
