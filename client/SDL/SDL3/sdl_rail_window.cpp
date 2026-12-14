@@ -1782,13 +1782,13 @@ bool SdlRailWindow::reconcile(SDL_Window* parent, const SDL_Rect& parentRect)
 		}
 		if (SDL_ShowWindow(_win->window()) && (_shownAt == 0))
 			_shownAt = SDL_GetTicks();
+		if (_appIdDirty && sdl_wayland_set_app_id(_win->window(), _appId.c_str()))
+			_appIdDirty = false;
 		if (!_trayPopupToken.empty())
 		{
 			std::ignore = sdl_wayland_activate(_win->window(), _trayPopupToken);
 			_trayPopupToken.clear();
 		}
-		if (_appIdDirty && sdl_wayland_set_app_id(_win->window(), _appId.c_str()))
-			_appIdDirty = false;
 	}
 	return true;
 }
@@ -2064,13 +2064,13 @@ bool SdlRailWindow::paint(SDL_Surface* primary, SDL_PixelFormat fallbackFormat,
 			if (_shownAt == 0)
 				_shownAt = SDL_GetTicks();
 		}
+		if (_appIdDirty && sdl_wayland_set_app_id(_win->window(), _appId.c_str()))
+			_appIdDirty = false;
 		if (!_trayPopupToken.empty())
 		{
 			std::ignore = sdl_wayland_activate(_win->window(), _trayPopupToken);
 			_trayPopupToken.clear();
 		}
-		if (_appIdDirty && sdl_wayland_set_app_id(_win->window(), _appId.c_str()))
-			_appIdDirty = false;
 		/* Reassert target position after show to override stale events. */
 		if (_isPopup && parent)
 		{

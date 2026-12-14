@@ -992,8 +992,8 @@ bool SdlRail::paint(SDL_Surface* primary, SDL_PixelFormat fallbackFormat,
 			_context->railWindowInfoChanged(popup.id());
 	}
 
-	applyTrayActivation();
 	exportWindowIdentities();
+	applyTrayActivation();
 	/* All live windows now have real X11 handles: realize the server's z-order. */
 	applyZOrder();
 	return true;
