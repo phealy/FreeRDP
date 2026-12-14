@@ -29,6 +29,7 @@
 
 #include <X11/Xatom.h>
 #include <X11/Xlib.h>
+#include <X11/Xutil.h>
 
 bool sdl_x11_has_compositor()
 {
@@ -57,6 +58,19 @@ static std::pair<Display*, Window> sdl_x11_handles(SDL_Window* window)
 	const auto xwin =
 	    static_cast<Window>(SDL_GetNumberProperty(props, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0));
 	return { dpy, xwin };
+}
+
+bool sdl_x11_set_app_id(SDL_Window* window, const char* appId)
+{
+	const auto [dpy, xwin] = sdl_x11_handles(window);
+	if (!dpy || !xwin || !appId)
+		return false;
+	XClassHint hint{};
+	hint.res_name = const_cast<char*>(appId);
+	hint.res_class = const_cast<char*>(appId);
+	XSetClassHint(dpy, xwin, &hint);
+	XFlush(dpy);
+	return true;
 }
 
 bool sdl_x11_begin_move_size(SDL_Window* window, int netDirection)
@@ -205,6 +219,11 @@ bool sdl_x11_restack_windows(const std::vector<SDL_Window*>& topToBottom)
 }
 
 #else /* !WITH_SDL_X11_NATIVE */
+
+bool sdl_x11_set_app_id(WINPR_ATTR_UNUSED SDL_Window* window, WINPR_ATTR_UNUSED const char* appId)
+{
+	return false;
+}
 
 bool sdl_x11_has_compositor()
 {

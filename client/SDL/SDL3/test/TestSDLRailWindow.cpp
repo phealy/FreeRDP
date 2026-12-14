@@ -64,12 +64,20 @@ int main()
 	if (!SDL_Init(SDL_INIT_VIDEO) || std::string(SDL_GetCurrentVideoDriver()) != "wayland")
 		return 77;
 	bool ok = true;
+	ok &= check(SDL_SetEnvironmentVariable(SDL_GetEnvironment(), "FLATPAK_ID",
+	                                       "io.github.example.RemoteClient", true),
+	            "synthetic sandbox identity");
 	{
 		const SDL_Rect rect{ 200, 200, 800, 600 };
 		SdlRailWindow window(42, rect);
 		window.setStyle(WS_OVERLAPPEDWINDOW, 0);
 		window.setVisible(true);
 		ok &= check(window.reconcile(nullptr, {}), "app realization");
+#ifdef SDL_TEST_WRAP_ICON
+		const auto initialAppId = createdAppId;
+		ok &= check(initialAppId == "io.github.example.RemoteClient.remoteapp.42",
+		            "initial RemoteApp identity survives KWin sandbox validation");
+#endif
 		if (!window.window())
 			return 1;
 		if (!sdl_wayland_has_border_insets())
@@ -82,6 +90,100 @@ int main()
 		const auto roundtrip = window.serverRect(window.outerRect());
 		ok &= check(SDL_RectsEqual(&rect, &roundtrip), "content geometry roundtrip");
 		ok &= check((SDL_GetWindowFlags(window.window()) & SDL_WINDOW_HIDDEN) != 0, "hidden app");
+		SdlRailWindow identified(45, rect);
+		identified.setStyle(WS_OVERLAPPEDWINDOW, 0);
+		identified.setVisible(true);
+		identified.setAppId("MSTeams");
+		ok &= check(identified.reconcile(nullptr, {}), "identified app realization");
+#ifdef SDL_TEST_WRAP_ICON
+		ok &= check(createdAppId == "io.github.example.RemoteClient.remoteapp.MSTeams",
+		            "Windows identity stays inside the sandbox namespace");
+#endif
+		ok &= check(window.launcherIdentity().first.empty(),
+		            "unconfirmed Windows identities cannot become launchers");
+		SDL_SetEnvironmentVariable(SDL_GetEnvironment(), "AVD_REMOTEAPP_ID_NAMESPACE",
+		                           "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", true);
+		identified.setTitle("Synthetic chosen window");
+		identified.setAppId("MSTeams");
+		const auto scoped = identified.launcherIdentity();
+		ok &= check(scoped.first.find(".remoteapp.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.") !=
+		                    std::string::npos &&
+		                scoped.second == "Synthetic chosen window",
+		            "launcher identity is source-scoped with its selectable title");
+		ok &= check(identified.reconcile(nullptr, {}), "scoped window reconciliation");
+#ifdef SDL_TEST_WRAP_ICON
+		SdlRailWindow recreated(49, rect);
+		recreated.setStyle(WS_OVERLAPPEDWINDOW, 0);
+		recreated.setVisible(true);
+		recreated.setAppId("MSTeams");
+		ok &= check(recreated.reconcile(nullptr, {}), "reconnected scoped app realization");
+		ok &= check(createdAppId == scoped.first, "native window matches desktop launcher ID");
+#endif
+		SdlRailWindow sameApp(47, rect);
+		sameApp.setStyle(WS_OVERLAPPEDWINDOW, 0);
+		sameApp.setAppId("MSTeams");
+		ok &= check(sameApp.launcherIdentity().first == scoped.first,
+		            "recreated windows retain the stable application identity");
+		SDL_SetEnvironmentVariable(SDL_GetEnvironment(), "AVD_REMOTEAPP_ID_NAMESPACE",
+		                           "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", true);
+		sameApp.setAppId("MSTeams");
+		ok &= check(sameApp.launcherIdentity().first != scoped.first,
+		            "the same application from another source cannot share its launcher");
+		sameApp.markDeleted();
+		ok &= check(sameApp.launcherIdentity().first.empty(), "deleted window is not selectable");
+		SdlRailWindow scopedPopup(48, rect);
+		scopedPopup.setStyle(WS_POPUP, WS_EX_NOACTIVATE);
+		scopedPopup.setAppId("MSTeams");
+		ok &= check(scopedPopup.launcherIdentity().first.empty(), "popups are not launch targets");
+		SDL_UnsetEnvironmentVariable(SDL_GetEnvironment(), "AVD_REMOTEAPP_ID_NAMESPACE");
+#ifdef SDL_TEST_WRAP_ICON
+		char badgePath[] = "./sdl-rail-badge-XXXXXX";
+		const int fd = mkstemp(badgePath);
+		ok &= check(fd >= 0, "private badge fixture");
+		if (fd < 0)
+			return 1;
+		close(fd);
+		std::vector<Uint8> red(4 * 4 * 4);
+		for (size_t i = 0; i < red.size(); i += 4)
+		{
+			red[i + 2] = 255;
+			red[i + 3] = 255;
+		}
+		auto* badge = SDL_CreateSurfaceFrom(4, 4, SDL_PIXELFORMAT_BGRA32, red.data(), 16);
+		ok &= check(badge && SDL_SaveBMP(badge, badgePath), "badge image encoding");
+		SDL_DestroySurface(badge);
+		ok &= check(SDL_SetEnvironmentVariable(SDL_GetEnvironment(), "AVD_REMOTEAPP_ICON_BADGE",
+		                                       badgePath, true),
+		            "badge opt-in");
+		SdlRailIcon original{ 32, 32, std::vector<uint8_t>(32 * 32 * 4, 0xCC) };
+		window.setIcon(original, true);
+		ok &= check(window.reconcile(nullptr, {}), "badged icon reconciliation");
+		ok &= check(iconPixel == 0xCCCCCCCC && badgeRed == 255 && badgeGreen == 0 && badgeBlue == 0,
+		            "badge overlays one corner without replacing the app icon");
+		ok &= check(std::all_of(original.bgra.begin(), original.bgra.end(),
+		                        [](uint8_t value) { return value == 0xCC; }),
+		            "badging does not mutate shared server icon pixels");
+		ok &= check(SDL_SetEnvironmentVariable(SDL_GetEnvironment(), "AVD_REMOTEAPP_ICON_BADGE",
+		                                       "/nonexistent-freerdp-badge.bmp", true),
+		            "missing badge fixture");
+		window.setIcon(original, true);
+		ok &= check(window.reconcile(nullptr, {}) && badgeRed == 0xCC && badgeGreen == 0xCC &&
+		                badgeBlue == 0xCC,
+		            "missing badge preserves the unmodified app icon");
+		SDL_UnsetEnvironmentVariable(SDL_GetEnvironment(), "AVD_REMOTEAPP_ICON_BADGE");
+		unlink(badgePath);
+		if (const auto* path =
+		        SDL_GetEnvironmentVariable(SDL_GetEnvironment(), "AVD_TEST_REMOTEAPP_BADGE"))
+		{
+			badge = SDL_LoadBMP(path);
+			Uint8 r = 0, g = 0, b = 0, a = 255;
+			ok &= check(badge && badge->w == 64 && badge->h == 64 &&
+			                SDL_ReadSurfacePixel(badge, 0, 0, &r, &g, &b, &a) && a == 0,
+			            "packaged launcher badge decodes with transparent corners");
+			SDL_DestroySurface(badge);
+		}
+#endif
+
 		const SDL_Rect menuRect{ 300, 300, 200, 100 };
 		SdlRailWindow remapped(46, menuRect);
 		remapped.setStyle(WS_POPUP, WS_EX_NOACTIVATE);

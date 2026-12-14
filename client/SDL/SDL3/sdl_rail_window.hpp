@@ -60,6 +60,7 @@ class SdlRailWindow
 	[[nodiscard]] SDL_WindowID sdlId() const;
 	[[nodiscard]] SDL_Window* window() const;
 	[[nodiscard]] SDL_Renderer* renderer() const;
+	[[nodiscard]] std::pair<std::string, std::string> launcherIdentity() const;
 
 	/* --- state setters, safe to call from the RDP thread (no SDL window calls) --- */
 
@@ -345,6 +346,7 @@ class SdlRailWindow
 	bool _geometryDirty = true;
 	bool _titleDirty = false;
 	std::string _appId;
+	bool _serverAppId = false;
 	bool _appIdDirty = false;
 	bool _topmost = false;
 	bool _topmostDirty = false;

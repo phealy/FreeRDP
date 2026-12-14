@@ -169,6 +169,49 @@ int main()
 		state.showState = 1;
 		require(context->update->window->WindowCreate(context, &order, &state), "window creation");
 		require(rail.paint(nullptr, SDL_PIXELFORMAT_BGRA32, {}), "hidden window realization");
+		{
+			char directory[] = "./sdl-window-identities-XXXXXX";
+			require(mkdtemp(directory) != nullptr, "private identity fixture");
+			const std::string path = std::string(directory) + "/windows.json";
+			SDL_SetEnvironmentVariable(SDL_GetEnvironment(), "AVD_REMOTEAPP_WINDOW_SNAPSHOT",
+			                           path.c_str(), true);
+			SDL_SetEnvironmentVariable(SDL_GetEnvironment(), "AVD_REMOTEAPP_ID_NAMESPACE",
+			                           "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", true);
+			auto selected = order;
+			selected.windowId = 99;
+			require(context->update->window->WindowCreate(context, &selected, &state),
+			        "selectable window creation");
+			RAIL_GET_APPID_RESP_ORDER response{};
+			response.windowId = 99;
+			response.applicationId[0] = 'T';
+			require(channel.ServerGetAppIdResponse(&channel, &response) == CHANNEL_RC_OK,
+			        "confirmed server identity");
+			require(rail.paint(nullptr, SDL_PIXELFORMAT_BGRA32, {}), "identity export");
+			struct stat before{}, after{};
+			require(stat(path.c_str(), &before) == 0 && (before.st_mode & 0777) == 0600,
+			        "private atomic identity export");
+			size_t length = 0;
+			auto* text = static_cast<char*>(SDL_LoadFile(path.c_str(), &length));
+			auto* data = text ? WINPR_JSON_Parse(text) : nullptr;
+			require(data && WINPR_JSON_GetArraySize(data) == 1,
+			        "only confirmed app windows are selectable");
+			WINPR_JSON_Delete(data);
+			SDL_free(text);
+			require(rail.paint(nullptr, SDL_PIXELFORMAT_BGRA32, {}) &&
+			            stat(path.c_str(), &after) == 0 && before.st_ino == after.st_ino,
+			        "ordinary painting does not rewrite window metadata");
+			require(context->update->window->WindowDelete(context, &selected),
+			        "selected window deletion");
+			require(rail.paint(nullptr, SDL_PIXELFORMAT_BGRA32, {}), "deleted identity export");
+			text = static_cast<char*>(SDL_LoadFile(path.c_str(), &length));
+			require(text && std::string(text) == "[]",
+			        "deleted identities cannot remain selectable");
+			SDL_free(text);
+			SDL_UnsetEnvironmentVariable(SDL_GetEnvironment(), "AVD_REMOTEAPP_WINDOW_SNAPSHOT");
+			SDL_UnsetEnvironmentVariable(SDL_GetEnvironment(), "AVD_REMOTEAPP_ID_NAMESPACE");
+			unlink(path.c_str());
+			rmdir(directory);
+		}
 		SDL_Window* window = nullptr;
 		int width = 0, height = 0;
 		require(rail.windowGeometry(42, window, width, height) && window, "realized window");

@@ -176,6 +176,8 @@ class SdlRail
 	/* Realize the server's top-level z-order (X11 only, focus-neutral). Caller holds _windowsLock.
 	 */
 	void applyZOrder();
+	void exportWindowIdentities();
+	bool _windowIdentitiesDirty = true;
 	/* Session-wide resize margins (guarded by _windowsLock). */
 	SDL_Rect _sessionMargins = { 0, 0, 0, 0 };
 	SDL_Point _lastPressServer = { 0, 0 };   /* last forwarded left press; main thread */
