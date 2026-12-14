@@ -1,0 +1,280 @@
+/**
+ * FreeRDP: A Remote Desktop Protocol Implementation
+ * Copyright 2026 FreeRDP contributors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+#include "../sdl_context.hpp"
+#include "../sdl_channels.hpp"
+#include "../sdl_monitor.hpp"
+#include "../sdl_types.hpp"
+#include "../sdl_window.hpp"
+
+#include <freerdp/client/geometry.h>
+#include <freerdp/gdi/gdi.h>
+#include <freerdp/window.h>
+#include <iostream>
+#include <map>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <winpr/json.h>
+#include <vector>
+
+#ifdef SDL_TEST_WRAP_PRESENT
+static std::map<SDL_Renderer*, size_t> presentations;
+extern "C" bool __wrap_SDL_RenderPresent(SDL_Renderer* renderer)
+{
+	presentations[renderer]++;
+	return true; /* Keep synthetic video pixels off the user's desktop. */
+}
+#endif
+
+struct Reports
+{
+	std::vector<RAIL_WINDOW_MOVE_ORDER> moves;
+	std::vector<RAIL_SYSCOMMAND_ORDER> commands;
+};
+
+static void require(bool condition, const char* name)
+{
+	if (!condition)
+	{
+		std::cerr << name << "\n";
+		std::exit(1);
+	}
+}
+
+int main()
+{
+	if (!SDL_Init(SDL_INIT_VIDEO) || std::string(SDL_GetCurrentVideoDriver()) != "wayland")
+		return 77;
+	auto* instance = freerdp_new();
+	require(instance != nullptr, "instance allocation");
+	instance->ContextSize = sizeof(sdl_rdp_context);
+	require(freerdp_context_new(instance), "context allocation");
+	auto* context = instance->context;
+	require(freerdp_settings_set_uint32(context->settings, FreeRDP_DesktopWidth, 1920),
+	        "desktop width");
+	require(freerdp_settings_set_uint32(context->settings, FreeRDP_DesktopHeight, 1200),
+	        "desktop height");
+	{
+		SdlContext sdl(context);
+		reinterpret_cast<sdl_rdp_context*>(context)->sdl = &sdl;
+		require(sdl.detectDisplays(), "native display detection");
+		const auto display = SDL_GetPrimaryDisplay();
+		const auto monitor = sdl.getDisplay(display);
+		auto staleMonitor = monitor;
+		staleMonitor.width = 1920;
+		staleMonitor.height = 1200;
+		require(freerdp_settings_set_monitor_def_array_sorted(context->settings, &staleMonitor, 1),
+		        "stale feed monitor dimensions");
+		const UINT32 staleDisplay = UINT32_MAX;
+		require(freerdp_settings_set_pointer_len(context->settings, FreeRDP_MonitorIds,
+		                                         &staleDisplay, 1),
+		        "stale desktop monitor selection");
+		require(freerdp_settings_set_bool(context->settings, FreeRDP_RemoteApplicationMode, TRUE),
+		        "RemoteApp display mode");
+		require(freerdp_settings_set_bool(context->settings, FreeRDP_UseMultimon, FALSE),
+		        "single display mode");
+		UINT32 desktopWidth = 0;
+		UINT32 desktopHeight = 0;
+		require(sdl_detect_monitors(&sdl, &desktopWidth, &desktopHeight),
+		        "RemoteApp display sizing");
+		std::cout << "RemoteApp display pixels=" << monitor.width << "x" << monitor.height
+		          << " desktop=" << desktopWidth << "x" << desktopHeight << "\n";
+		require(sdl.monitorIds() == sdl.getDisplayIds(),
+		        "RemoteApp must announce every output despite desktop monitor selection");
+		require(freerdp_settings_get_uint32(context->settings, FreeRDP_MonitorCount) ==
+		            sdl.getDisplayIds().size(),
+		        "RemoteApp monitor definitions cover every output");
+		SDL_Rect coverage{};
+		for (const auto id : sdl.getDisplayIds())
+		{
+			const auto output = sdl.getDisplay(id);
+			const SDL_Rect pixels{ output.x, output.y, output.width, output.height };
+			if (SDL_RectEmpty(&coverage))
+				coverage = pixels;
+			else
+				require(SDL_GetRectUnion(&coverage, &pixels, &coverage), "output pixel union");
+		}
+		require(desktopWidth == static_cast<UINT32>(coverage.w) &&
+		            desktopHeight == static_cast<UINT32>(coverage.h),
+		        "RemoteApp desktop must cover all display pixels, not logical points");
+		require(freerdp_settings_set_bool(context->settings, FreeRDP_RemoteApplicationMode, FALSE),
+		        "restore fixture mode");
+		require(freerdp_settings_set_bool(context->settings, FreeRDP_UseMultimon, FALSE) &&
+		            freerdp_settings_set_pointer_len(context->settings, FreeRDP_MonitorIds,
+		                                             &display, 1),
+		        "ordinary desktop keeps single-monitor selection");
+		require(freerdp_settings_set_uint32(context->settings, FreeRDP_DesktopWidth, 800) &&
+		            freerdp_settings_set_uint32(context->settings, FreeRDP_DesktopHeight, 600),
+		        "ordinary fixed-size desktop");
+		require(sdl_detect_monitors(&sdl, &desktopWidth, &desktopHeight) && desktopWidth == 800 &&
+		            desktopHeight == 600,
+		        "ordinary windowed desktop preserves requested pixel size");
+		require(freerdp_settings_set_uint32(context->settings, FreeRDP_DesktopWidth, 1920) &&
+		            freerdp_settings_set_uint32(context->settings, FreeRDP_DesktopHeight, 1200),
+		        "restore fixture desktop");
+		require(freerdp_settings_set_pointer_len(context->settings, FreeRDP_MonitorIds, nullptr, 0),
+		        "restore fixture monitor selection");
+		require(freerdp_settings_set_pointer_len(context->settings, FreeRDP_MonitorDefArray,
+		                                         nullptr, 0),
+		        "restore fixture monitor layout");
+		require(freerdp_settings_set_uint32(context->settings, FreeRDP_NumMonitorIds, 0) &&
+		            freerdp_settings_set_uint32(context->settings, FreeRDP_MonitorCount, 0),
+		        "restore fixture monitor counts");
+		auto& rail = sdl.getRailChannelContext();
+		Reports reports;
+		RailClientContext channel{};
+		channel.handle = &reports;
+		channel.ClientWindowMove = [](RailClientContext* ctx,
+		                              const RAIL_WINDOW_MOVE_ORDER* order) -> UINT
+		{
+			static_cast<Reports*>(ctx->handle)->moves.push_back(*order);
+			return CHANNEL_RC_OK;
+		};
+		channel.ClientSystemCommand = [](RailClientContext* ctx,
+		                                 const RAIL_SYSCOMMAND_ORDER* order) -> UINT
+		{
+			static_cast<Reports*>(ctx->handle)->commands.push_back(*order);
+			return CHANNEL_RC_OK;
+		};
+		require(rail.init(&channel), "RAIL initialization");
+		WINDOW_ORDER_INFO desktop{};
+		desktop.fieldFlags = WINDOW_ORDER_FIELD_DESKTOP_ARC_COMPLETED;
+		MONITORED_DESKTOP_ORDER monitored{};
+		require(context->update->window->MonitoredDesktop(context, &desktop, &monitored),
+		        "RemoteApp activation");
+		WINDOW_ORDER_INFO order{};
+		order.windowId = 42;
+		order.fieldFlags = WINDOW_ORDER_STATE_NEW | WINDOW_ORDER_FIELD_WND_OFFSET |
+		                   WINDOW_ORDER_FIELD_WND_SIZE | WINDOW_ORDER_FIELD_STYLE |
+		                   WINDOW_ORDER_FIELD_SHOW;
+		WINDOW_STATE_ORDER state{};
+		state.windowOffsetX = 200;
+		state.windowOffsetY = 200;
+		state.windowWidth = 800;
+		state.windowHeight = 600;
+		state.style = WS_OVERLAPPEDWINDOW;
+		state.showState = 1;
+		require(context->update->window->WindowCreate(context, &order, &state), "window creation");
+		require(rail.paint(nullptr, SDL_PIXELFORMAT_BGRA32, {}), "hidden window realization");
+		SDL_Window* window = nullptr;
+		int width = 0, height = 0;
+		require(rail.windowGeometry(42, window, width, height) && window, "realized window");
+		require((SDL_GetWindowFlags(window) & SDL_WINDOW_HIDDEN) != 0, "test window is hidden");
+		SDL_Point size{};
+		require(SDL_GetWindowSize(window, &size.x, &size.y), "initial local size");
+		const auto id = SDL_GetWindowID(window);
+		for (const int delta : { 100, -100 })
+		{
+			reports.moves.clear();
+			require(SDL_SetWindowSize(window, size.x + delta, size.y + delta), "local resize");
+			rail.syncGeometry(id);
+			require(!reports.moves.empty(),
+			        delta > 0 ? "growth not reported" : "shrink not reported");
+			require(reports.moves.back().windowId == 42, "wrong resize target");
+			SDL_Point pixels{};
+			require(SDL_GetWindowSizeInPixels(window, &pixels.x, &pixels.y), "resized pixels");
+			const auto& move = reports.moves.back();
+			require(move.right - move.left == pixels.x,
+			        "resize width matches content without custom margins");
+			require(move.bottom - move.top == pixels.y,
+			        "resize height matches content without custom margins");
+			require(rail.paint(nullptr, SDL_PIXELFORMAT_BGRA32, {}), "resize repaint");
+		}
+		reports.moves.clear();
+		require(SDL_SetWindowSize(window, size.x + 150, size.y + 150), "logical resize");
+		SDL_Event event{};
+		event.type = SDL_EVENT_WINDOW_RESIZED;
+		event.window.windowID = id;
+		event.window.data1 = size.x + 150;
+		event.window.data2 = size.y + 150;
+		require(sdl.handleEvent(event), "logical resize dispatch");
+		require(!reports.moves.empty(), "logical resize not reported to Windows");
+		const auto move = reports.moves.back();
+		order.fieldFlags = WINDOW_ORDER_FIELD_WND_OFFSET | WINDOW_ORDER_FIELD_WND_SIZE;
+		state.windowOffsetX = move.left;
+		state.windowOffsetY = move.top;
+		state.windowWidth = move.right - move.left;
+		state.windowHeight = move.bottom - move.top;
+		require(context->update->window->WindowUpdate(context, &order, &state),
+		        "server resize echo");
+		require(rail.paint(nullptr, SDL_PIXELFORMAT_BGRA32, {}), "server echo repaint");
+		std::vector<SdlInputWindow> inputs;
+		std::optional<size_t> source;
+		rail.inputWindows(id, inputs, source);
+		require(source.has_value(), "resized input window");
+		SDL_Point pixels{};
+		require(SDL_GetWindowSizeInPixels(window, &pixels.x, &pixels.y), "input pixel size");
+		const float density = SDL_GetWindowPixelDensity(window);
+		const SDL_FPoint point{ (50.0f + (pixels.x - state.windowWidth) / 2.0f) / density,
+		                        (70.0f + (pixels.y - state.windowHeight) / 2.0f) / density };
+		const auto mapped = sdl_window_to_input(inputs, *source, point, {});
+		require(mapped && std::abs(mapped->x - (move.left + 50)) < 1.0f &&
+		            std::abs(mapped->y - (move.top + 70)) < 1.0f,
+		        "resized input misses remote content");
+		reports.commands.clear();
+		event.type = SDL_EVENT_WINDOW_MAXIMIZED;
+		require(sdl.handleEvent(event), "maximize dispatch");
+		require(reports.commands.size() == 1 && reports.commands.front().command == SC_MAXIMIZE,
+		        "maximize not reported to Windows");
+		require(reports.commands.front().windowId == 42, "wrong maximize target");
+		order.fieldFlags |= WINDOW_ORDER_FIELD_SHOW;
+		state.windowOffsetX = 0;
+		state.windowOffsetY = 0;
+		state.windowWidth = 1920;
+		state.windowHeight = 1200;
+		state.showState = 3;
+		require(context->update->window->WindowUpdate(context, &order, &state),
+		        "maximized server echo");
+		require(rail.paint(nullptr, SDL_PIXELFORMAT_BGRA32, {}), "maximized repaint");
+		inputs.clear();
+		source.reset();
+		rail.inputWindows(id, inputs, source);
+		require(source.has_value(), "maximized input window");
+		const auto maxPoint =
+		    sdl_window_to_input(inputs, *source, { 50.0f / density, 70.0f / density }, {});
+		require(maxPoint && std::abs(maxPoint->x - 50.0f) < 1.0f &&
+		            std::abs(maxPoint->y - 70.0f) < 1.0f,
+		        "maximized input retains restored window offset");
+
+		order.windowId = 44;
+		order.fieldFlags |=
+		    WINDOW_ORDER_STATE_NEW | WINDOW_ORDER_FIELD_STYLE | WINDOW_ORDER_FIELD_SHOW;
+		state.windowOffsetX = 200;
+		state.windowOffsetY = 200;
+		state.windowWidth = 800;
+		state.windowHeight = 600;
+		state.showState = 1;
+		require(context->update->window->WindowCreate(context, &order, &state), "second window");
+		require(rail.paint(nullptr, SDL_PIXELFORMAT_BGRA32, {}), "second realization");
+		order.fieldFlags = WINDOW_ORDER_FIELD_WND_SIZE;
+		state.windowWidth = 1000;
+		state.windowHeight = 800;
+		require(context->update->window->WindowUpdate(context, &order, &state),
+		        "server size change");
+		require(rail.paint(nullptr, SDL_PIXELFORMAT_BGRA32, {}), "server size application");
+		require(rail.windowGeometry(44, window, width, height) && window, "second local window");
+		require(SDL_GetWindowSize(window, &size.x, &size.y), "pending local size");
+		reports.moves.clear();
+		require(SDL_SetWindowSize(window, size.x - 80, size.y - 80), "pending shrink");
+		rail.syncGeometry(SDL_GetWindowID(window));
+		require(!reports.moves.empty(), "shrink suppressed by in-flight server geometry");
+		require(rail.uninit(&channel), "RAIL teardown");
+	}
+	freerdp_context_free(instance);
+	freerdp_free(instance);
+	SDL_Quit();
+	return 0;
+}

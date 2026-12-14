@@ -137,19 +137,11 @@ int sdl_list_monitors(SdlContext* sdl)
 		auto monitor = static_cast<const rdpMonitor*>(
 		    freerdp_settings_get_pointer_array(settings, FreeRDP_MonitorDefArray, x));
 
-		if (freerdp_settings_get_bool(settings, FreeRDP_RemoteApplicationMode))
+		if (freerdp_settings_get_bool(settings, FreeRDP_RemoteApplicationMode) ||
+		    freerdp_settings_get_bool(settings, FreeRDP_Fullscreen))
 		{
 			/* RAIL requires full display coverage for 1:1 coordinates. Work area insets
 			 * are reported via SPI_SET_WORK_AREA instead of clipping session size. */
-			SDL_Rect rect = {};
-			if (SDL_GetDisplayBounds(monitor->orig_screen, &rect))
-			{
-				*pMaxWidth = WINPR_ASSERTING_INT_CAST(uint32_t, rect.w);
-				*pMaxHeight = WINPR_ASSERTING_INT_CAST(uint32_t, rect.h);
-			}
-		}
-		else if (freerdp_settings_get_bool(settings, FreeRDP_Fullscreen))
-		{
 			*pMaxWidth = WINPR_ASSERTING_INT_CAST(uint32_t, monitor->width);
 			*pMaxHeight = WINPR_ASSERTING_INT_CAST(uint32_t, monitor->height);
 		}
@@ -197,7 +189,8 @@ int sdl_list_monitors(SdlContext* sdl)
 
 	std::vector<rdpMonitor> monitors;
 	if (!freerdp_settings_get_bool(settings, FreeRDP_Fullscreen) &&
-	    !freerdp_settings_get_bool(settings, FreeRDP_UseMultimon))
+	    !freerdp_settings_get_bool(settings, FreeRDP_UseMultimon) &&
+	    !freerdp_settings_get_bool(settings, FreeRDP_RemoteApplicationMode))
 	{
 		if (freerdp_settings_get_bool(settings, FreeRDP_Workarea))
 		{
@@ -285,12 +278,15 @@ BOOL sdl_detect_monitors(SdlContext* sdl, UINT32* pMaxWidth, UINT32* pMaxHeight)
 
 	const auto& ids = sdl->getDisplayIds();
 	auto nr = freerdp_settings_get_uint32(settings, FreeRDP_NumMonitorIds);
-	/* Announce all monitors in RemoteApp mode so windows can maximize on secondary displays. */
-	if ((nr == 0) && freerdp_settings_get_bool(settings, FreeRDP_RemoteApplicationMode) &&
-	    !freerdp_settings_get_bool(settings, FreeRDP_UseMultimon))
+	/* RemoteApps move between every local output, independently of desktop monitor selection. */
+	if (freerdp_settings_get_bool(settings, FreeRDP_RemoteApplicationMode))
 	{
-		if (!freerdp_settings_set_bool(settings, FreeRDP_UseMultimon, TRUE))
+		if (!freerdp_settings_set_bool(settings, FreeRDP_UseMultimon, TRUE) ||
+		    !freerdp_settings_set_pointer_len(settings, FreeRDP_MonitorIds, ids.data(),
+		                                      ids.size()) ||
+		    !freerdp_settings_set_uint32(settings, FreeRDP_NumMonitorIds, 0))
 			return FALSE;
+		nr = 0;
 	}
 	if (nr == 0)
 	{

@@ -1287,6 +1287,8 @@ bool SdlRailWindow::reconcile(SDL_Window* parent, const SDL_Rect& parentRect)
 				WLog_DBG(TAG, "hide id=0x%08" PRIx32 " %s", static_cast<uint32_t>(_id), role());
 				SDL_HideWindow(_win->window());
 				_appIdDirty = !_appId.empty(); /* SDL destroys the Wayland toplevel on hide */
+				_gfxPresented = false;
+				_needsFullBlit = true;
 				_shownAt = 0;
 				_userDragged = false;
 			}
@@ -1578,7 +1580,7 @@ bool SdlRailWindow::reconcile(SDL_Window* parent, const SDL_Rect& parentRect)
 bool SdlRailWindow::takeSurfaceChange(uint32_t surfaceId)
 {
 	std::unique_lock lock(_gfxLock);
-	if (_surfaceId == surfaceId)
+	if ((_surfaceId == surfaceId) && (_hasGfx || !_visible))
 		return false;
 	_surfaceId = surfaceId;
 	return true;

@@ -1445,14 +1445,23 @@ bool SdlContext::handleEvent(const SDL_WindowEvent& ev)
 					if (!_rail.dragActive(ev.windowID))
 						_rail.syncGeometry(ev.windowID);
 					return true;
+				case SDL_EVENT_WINDOW_RESIZED:
 				case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+				{
 					/* No server frame during the drag: repaint synchronously each configure step;
 					 * also report the new size to catch a compositor snap/tile. */
-					_rail.noteDragResize(ev.windowID, ev.data1, ev.data2);
+					SDL_Point pixels{ ev.data1, ev.data2 };
+					if (ev.type == SDL_EVENT_WINDOW_RESIZED)
+					{
+						if (auto* window = SDL_GetWindowFromID(ev.windowID))
+							std::ignore = SDL_GetWindowSizeInPixels(window, &pixels.x, &pixels.y);
+					}
+					_rail.noteDragResize(ev.windowID, pixels.x, pixels.y);
 					_rail.syncGeometry(ev.windowID);
 					_rail.noteResizeGrab(ev.windowID);
 					std::ignore = drawToWindows({});
 					return true;
+				}
 				default:
 					break;
 			}
