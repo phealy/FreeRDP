@@ -768,8 +768,9 @@ bool SdlWindow::setVideoOverlay(Uint64 id, const void* pixels, int pitch, int w,
 	return true;
 }
 
-void SdlWindow::pruneVideoOverlays(const std::function<bool(Uint64)>& keep)
+bool SdlWindow::pruneVideoOverlays(const std::function<bool(Uint64)>& keep)
 {
+	bool removed = false;
 	for (auto it = _videoOverlays.begin(); it != _videoOverlays.end();)
 	{
 		if (keep(it->first))
@@ -778,8 +779,10 @@ void SdlWindow::pruneVideoOverlays(const std::function<bool(Uint64)>& keep)
 		{
 			SDL_DestroyTexture(it->second.texture);
 			it = _videoOverlays.erase(it);
+			removed = true;
 		}
 	}
+	return removed;
 }
 
 const char* SdlWindow::rendererName() const

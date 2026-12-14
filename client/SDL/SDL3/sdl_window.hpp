@@ -116,7 +116,7 @@ class SdlWindow
 	                                   const SDL_FRect& dst, const std::vector<SDL_FRect>& clip,
 	                                   bool visible, bool alpha = false);
 	/** @brief drops the overlays `keep` returns false for */
-	void pruneVideoOverlays(const std::function<bool(Uint64)>& keep);
+	bool pruneVideoOverlays(const std::function<bool(Uint64)>& keep);
 
   protected:
 	SdlWindow(SDL_DisplayID id, const std::string& title, const SDL_Rect& rect, Uint32 flags,
