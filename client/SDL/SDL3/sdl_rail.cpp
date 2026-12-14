@@ -48,6 +48,7 @@
 #include "sdl_utils.hpp"
 
 #define TAG CLIENT_TAG("sdl.rail")
+#define DIAG_TAG CLIENT_TAG("sdl.remoteapp.diag")
 
 /* The compositor runs the drag (Wayland); the client only tracks the size. */
 [[nodiscard]] static bool compositorDrag()
@@ -1237,6 +1238,7 @@ bool SdlRail::uninit(WINPR_ATTR_UNUSED RailClientContext* rail)
 	std::unique_lock lock(_windowsLock);
 	_refreshSent = false;
 	_appStarted = false;
+	_executeSequence = 0;
 	/* Reset session and move state on reconnect. */
 	_localMove = {};
 	_sessionMargins = {};
@@ -1324,12 +1326,15 @@ UINT SdlRail::server_execute_result(RailClientContext* context,
 	if (!rail)
 		return CHANNEL_RC_OK; /* late order after disconnect */
 
+	const auto sequence = ++rail->_executeSequence;
+	WLog_INFO(DIAG_TAG, "RDIAG execute sequence=%" PRIu32 " result=%" PRIu16, sequence,
+	          execResult->execResult);
 	if (execResult->execResult != RAIL_EXEC_S_OK)
 	{
 		WLog_ERR(TAG, "RAIL exec error: execResult=0x%04" PRIx16 " rawResult=0x%08" PRIx32,
 		         execResult->execResult, execResult->rawResult);
-		if (!freerdp_settings_get_bool(rail->_context->context()->settings,
-		                               FreeRDP_RemoteApplicationExecFromPipe))
+		if ((sequence == 1) || !freerdp_settings_get_bool(rail->_context->context()->settings,
+		                                                  FreeRDP_RemoteApplicationExecFromPipe))
 			freerdp_abort_connect_context(rail->_context->context());
 	}
 	else
