@@ -250,6 +250,7 @@ class SdlRail
 	std::atomic<uint32_t> _pointerEpoch = 0;
 	bool _refreshSent = false; /* one full RefreshRect per connection, at first window realize */
 	std::atomic<bool> _appStarted = false;
+	uint32_t _executeSequence = 0;
 	/* The desktop window may show: RAIL started, a logon prompt, or the hold ran out. */
 	std::atomic<bool> _desktopReleased = false;
 	std::atomic<uint64_t> _desktopHoldUntil = 0; /* end of the logon desktop hold (ticks) */
