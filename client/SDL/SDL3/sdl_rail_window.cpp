@@ -269,6 +269,7 @@ void SdlRailWindow::releaseWindow()
 		return;
 	WLog_DBG(TAG, "release id=0x%08" PRIx32 " %s%s", static_cast<uint32_t>(_id), role(),
 	         _deleted ? "" : " (SDL parent gone, re-created on next pass)");
+	_trayLayer.reset();
 	_win.reset();
 	_appIdDirty = !_appId.empty();
 	/* Back to the "never created" state: create() + first frame + map run again. */
@@ -1138,6 +1139,22 @@ void SdlRailWindow::setVisible(bool visible)
 	_visible = visible;
 }
 
+bool SdlRailWindow::isVisible() const
+{
+	std::unique_lock lock(_gfxLock);
+	return _visible;
+}
+
+void SdlRailWindow::setFallbackIcon(const SdlRailIcon& icon)
+{
+	std::unique_lock lock(_gfxLock);
+	if (_icon.bgra.empty() && !icon.bgra.empty())
+	{
+		_icon = icon;
+		_iconDirty = true;
+	}
+}
+
 void SdlRailWindow::setIcon(const SdlRailIcon& icon, bool big)
 {
 	std::unique_lock lock(_gfxLock);
@@ -1154,6 +1171,7 @@ bool SdlRailWindow::create(SDL_Window* parent, const SDL_Rect& parentRect)
 		return true;
 
 	const RailPlatformCaps& caps = railPlatformCaps();
+	const bool trayLayer = _trayAnchor && sdl_wayland_tray_popup_supported();
 
 	/* Local window = server rect + band insets (the outside resize band is part of our window). */
 	const SDL_Rect vis = targetOuterRect();
@@ -1172,7 +1190,7 @@ bool SdlRailWindow::create(SDL_Window* parent, const SDL_Rect& parentRect)
 		_win = std::make_unique<SdlWindow>(
 		    SdlWindow::createPopup(parent, points, caps.supportsTransparentWindows, _overlay));
 	}
-	else if (_isPopup && !caps.supportsWindowPositions && !fullscreen)
+	else if (_isPopup && !caps.supportsWindowPositions && !fullscreen && !_standalonePopup)
 	{
 		/* No owner yet: a Wayland popup needs a parent; retry once an app window exists. */
 		WLog_VRB(TAG, "popup create deferred id=0x%08" PRIx32 ": no parent yet",
@@ -1187,7 +1205,7 @@ bool SdlRailWindow::create(SDL_Window* parent, const SDL_Rect& parentRect)
 			flags |= SDL_WINDOW_BORDERLESS;
 		if (caps.supportsTransparentWindows)
 			flags |= SDL_WINDOW_TRANSPARENT;
-		if ((_exStyle & WS_EX_NOACTIVATE) != 0)
+		if ((_exStyle & WS_EX_NOACTIVATE) != 0 && (!_standalonePopup || _layered))
 			flags |= SDL_WINDOW_NOT_FOCUSABLE;
 		/* SDL takes the app_id from this hint when it creates the window, so the compositor
 		 * sees the right one from the first map. */
@@ -1198,10 +1216,12 @@ bool SdlRailWindow::create(SDL_Window* parent, const SDL_Rect& parentRect)
 		/* The window's own density is known once it exists, start with the display's. */
 		const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(SDL_GetPrimaryDisplay());
 		const float density = (mode && (mode->pixel_density > 0.0f)) ? mode->pixel_density : 1.0f;
-		const SDL_Rect points = { vis.x, vis.y, std::max(1, toPoints(vis.w, density)),
-			                      std::max(1, toPoints(vis.h, density)) };
+		const SDL_Rect points = { _trayAnchor ? _trayAnchor->x : vis.x,
+		                          _trayAnchor ? _trayAnchor->y : vis.y,
+		                          std::max(1, toPoints(vis.w, density)),
+		                          std::max(1, toPoints(vis.h, density)) };
 		_win = std::make_unique<SdlWindow>(
-		    SdlWindow::create(SDL_GetPrimaryDisplay(), _title, flags, points));
+		    SdlWindow::create(SDL_GetPrimaryDisplay(), _title, flags, points, trayLayer));
 		if (!_appId.empty())
 		{
 			if (hint)
@@ -1232,6 +1252,15 @@ bool SdlRailWindow::create(SDL_Window* parent, const SDL_Rect& parentRect)
 		WLog_DBG(TAG, "fullscreen id=0x%08" PRIx32 " %dx%d (WS_POPUP spans display)",
 		         static_cast<uint32_t>(_id), _windowRect.w, _windowRect.h);
 	}
+	if (trayLayer)
+	{
+		_trayLayer = sdl_wayland_create_tray_popup(_win->window(), *_trayAnchor);
+		if (!_trayLayer)
+		{
+			_win.reset();
+			return false;
+		}
+	}
 
 	/* Backend setup, then the geometry again: dropping the Win32 caption grew the client area.
 	 * Wayland: the first configure has the band already. */
@@ -1251,6 +1280,94 @@ bool SdlRailWindow::create(SDL_Window* parent, const SDL_Rect& parentRect)
 	         vis.x, vis.y, _resizeMargins.x, _resizeMargins.y, _resizeMargins.w, _resizeMargins.h,
 	         caps.supportsTransparentWindows ? 1 : 0);
 	return true;
+}
+
+void SdlRailWindow::allowUnparentedPopup(std::optional<SDL_Point> anchor,
+                                         const std::string& activationToken)
+{
+	bool recreate = false;
+	{
+		std::scoped_lock lock(_gfxLock);
+		recreate = anchor && !_trayAnchor && _win;
+		_standalonePopup = true;
+		if (anchor)
+		{
+			_trayAnchor = anchor;
+			_trayPopupToken = activationToken;
+			if (_trayLayer)
+				_trayLayer->point = *anchor;
+		}
+	}
+	if (recreate)
+		releaseWindow();
+}
+
+bool SdlRailWindow::isTrayPopup() const
+{
+	std::scoped_lock lock(_gfxLock);
+	return _trayAnchor.has_value();
+}
+
+std::optional<SDL_Point> SdlRailWindow::trayPopupPoint() const
+{
+	std::scoped_lock lock(_gfxLock);
+	if (!_trayLayer)
+		return _trayAnchor;
+	const auto& layer = *_trayLayer;
+	return SDL_Point{ layer.output.x + std::clamp(layer.point.x - layer.output.x, 0,
+	                                              std::max(0, layer.output.w - layer.size.x)),
+	                  layer.output.y + std::clamp(layer.point.y - layer.output.y, 0,
+		                                          std::max(0, layer.output.h - layer.size.y)) };
+}
+
+bool SdlRailWindow::canAnchorTrayPopup(const SdlRailWindow& popup) const
+{
+	if (&popup == this || !popup.isPopup() || popup.isLayered() || popup.isTrayPopup())
+		return false;
+	const auto child = popup.windowRect();
+	const auto owner = popup.owner();
+	std::scoped_lock lock(_gfxLock);
+	if (!_trayAnchor || !_visible || !_win ||
+	    (SDL_GetWindowFlags(_win->window()) & SDL_WINDOW_HIDDEN))
+		return false;
+	if (owner == _id)
+		return true;
+	/* Windows submenus overlap their parent's side border, including when opening left. */
+	const auto& parent = _windowRect;
+	const int overlap =
+	    std::min(parent.x + parent.w, child.x + child.w) - std::max(parent.x, child.x);
+	return child.y < parent.y + parent.h && child.y + child.h > parent.y && overlap >= 0 &&
+	       overlap < std::min(parent.w, child.w) / 2;
+}
+
+std::optional<SDL_Point> SdlRailWindow::trayPopupChildPoint(const SDL_Rect& child) const
+{
+	const auto anchor = trayPopupPoint();
+	if (!anchor)
+		return std::nullopt;
+	std::scoped_lock lock(_gfxLock);
+	if (!_win)
+		return std::nullopt;
+	SDL_Rect output{};
+	if (_trayLayer)
+		output = _trayLayer->output;
+	else if (!SDL_GetDisplayBounds(SDL_GetDisplayForPoint(&*anchor), &output))
+		return std::nullopt;
+	SDL_Point size{};
+	if (!SDL_GetWindowSize(_win->window(), &size.x, &size.y))
+		return std::nullopt;
+	const float density = windowDensity(_win->window());
+	const int width = std::max(1, toPoints(child.w, density));
+	const int height = std::max(1, toPoints(child.h, density));
+	SDL_Point point{ anchor->x + toPoints(child.x - _windowRect.x, density),
+	                 anchor->y + toPoints(child.y - _windowRect.y, density) };
+	if (point.x >= anchor->x && point.x + width > output.x + output.w)
+		point.x = anchor->x - width;
+	else if (point.x < anchor->x && point.x < output.x)
+		point.x = anchor->x + size.x;
+	point.x = std::clamp(point.x, output.x, output.x + std::max(0, output.w - width));
+	point.y = std::clamp(point.y, output.y, output.y + std::max(0, output.h - height));
+	return point;
 }
 
 bool SdlRailWindow::reconcile(SDL_Window* parent, const SDL_Rect& parentRect)
@@ -1280,7 +1397,16 @@ bool SdlRailWindow::reconcile(SDL_Window* parent, const SDL_Rect& parentRect)
 			         " ex=0x%08" PRIx32,
 			         static_cast<uint32_t>(_id), _windowRect.w, _windowRect.h, _style, _exStyle);
 		}
-		if (_win)
+		if (_trayLayer)
+		{
+			_trayLayer.reset();
+			_win.reset();
+			_mapped = false;
+			_painted = false;
+			_gfxPresented = false;
+			_geometryDirty = true;
+		}
+		else if (_win)
 		{
 			if ((SDL_GetWindowFlags(_win->window()) & SDL_WINDOW_HIDDEN) == 0)
 			{
@@ -1434,7 +1560,12 @@ bool SdlRailWindow::reconcile(SDL_Window* parent, const SDL_Rect& parentRect)
 		bool applied = false;
 		bool placed = false; /* railPlatformSetWindowRect set position and size at once */
 		/* Apply position and size if changed. */
-		if (_isPopup && parent)
+		if (_isPopup && _trayAnchor && railPlatformCaps().supportsWindowPositions)
+		{
+			std::ignore = SDL_SetWindowPosition(_win->window(), _trayAnchor->x, _trayAnchor->y);
+			applied = true;
+		}
+		else if (_isPopup && parent)
 		{
 			/* SDL sends the size of a popup with its position. */
 			if (((cw != points.x) || (ch != points.y)) && _win->resize(points))
@@ -1510,6 +1641,8 @@ bool SdlRailWindow::reconcile(SDL_Window* parent, const SDL_Rect& parentRect)
 		/* Echo filtering is only tracked for top-level app windows. */
 		_geomApplyPending = applied && !_isPopup;
 	}
+	if (_trayLayer)
+		std::ignore = _trayLayer->update();
 	/* Make dialog transient for owner. */
 	/* Attach only to a shown owner: SDL hides child windows with their parent. */
 	if (!_isPopup && parent && !_parentApplied &&
@@ -1573,6 +1706,11 @@ bool SdlRailWindow::reconcile(SDL_Window* parent, const SDL_Rect& parentRect)
 		}
 		if (SDL_ShowWindow(_win->window()) && (_shownAt == 0))
 			_shownAt = SDL_GetTicks();
+		if (!_trayPopupToken.empty())
+		{
+			std::ignore = sdl_wayland_activate(_win->window(), _trayPopupToken);
+			_trayPopupToken.clear();
+		}
 	}
 	return true;
 }
@@ -1847,6 +1985,11 @@ bool SdlRailWindow::paint(SDL_Surface* primary, SDL_PixelFormat fallbackFormat,
 			std::unique_lock lock(_gfxLock);
 			if (_shownAt == 0)
 				_shownAt = SDL_GetTicks();
+		}
+		if (!_trayPopupToken.empty())
+		{
+			std::ignore = sdl_wayland_activate(_win->window(), _trayPopupToken);
+			_trayPopupToken.clear();
 		}
 		/* Reassert target position after show to override stale events. */
 		if (_isPopup && parent)

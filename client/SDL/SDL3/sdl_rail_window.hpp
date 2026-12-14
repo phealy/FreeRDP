@@ -160,6 +160,12 @@ class SdlRailWindow
 	[[nodiscard]] bool isLayered() const;
 	/* Mark shadow anchored to an active popup. */
 	void setShadowAnchored(bool anchored);
+	void allowUnparentedPopup(std::optional<SDL_Point> anchor = std::nullopt,
+	                          const std::string& activationToken = {});
+	[[nodiscard]] bool isTrayPopup() const;
+	[[nodiscard]] std::optional<SDL_Point> trayPopupPoint() const;
+	[[nodiscard]] bool canAnchorTrayPopup(const SdlRailWindow& popup) const;
+	[[nodiscard]] std::optional<SDL_Point> trayPopupChildPoint(const SDL_Rect& child) const;
 	void setFrame(bool frame);
 	[[nodiscard]] bool isFrame() const;
 	/* Local window insets for resize bands. */
@@ -184,9 +190,11 @@ class SdlRailWindow
 	/* Application ID reported by the server (RAIL Get AppID); used as the window's app_id. */
 	void setAppId(const std::string& appId);
 	void setVisible(bool visible);
+	[[nodiscard]] bool isVisible() const;
 	/* Window icon (WindowIcon/WindowCachedIcon orders); applied in reconcile. Once a big icon
 	 * has arrived, small ones are ignored. */
 	void setIcon(const SdlRailIcon& icon, bool big);
+	void setFallbackIcon(const SdlRailIcon& icon);
 
 	/* --- main thread only (SDL window ops) --- */
 
@@ -305,6 +313,9 @@ class SdlRailWindow
 
 	uint64_t _id;
 	std::unique_ptr<SdlWindow> _win; /* local window+renderer (lazy, main thread) */
+	std::unique_ptr<struct SdlWaylandTrayPopup> _trayLayer;
+	std::optional<SDL_Point> _trayAnchor;
+	std::string _trayPopupToken;
 	SDL_Rect _windowRect;            /* server offset/size */
 	SDL_Point _localShift = { 0, 0 }; /* Offset applied to local window coordinates */
 	uint32_t _style = 0;
@@ -328,6 +339,7 @@ class SdlRailWindow
 	SDL_Point _maxSize = { 0, 0 };
 	bool _minMaxDirty = false;
 	bool _isPopup = false;
+	bool _standalonePopup = false;
 	bool _fullscreen = false;      /* full-display popup as fullscreen toplevel (Wayland) */
 	bool _layered = false;         /* caption-less WS_EX_LAYERED decoration (drop shadow) */
 	bool _overlay = false;         /* layered tool window: drag image / drag feedback */

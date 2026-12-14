@@ -19,6 +19,29 @@
 #pragma once
 
 #include <SDL3/SDL.h>
+#include <memory>
+#include <string>
+
+struct zwlr_layer_surface_v1;
+struct SdlWaylandTrayPopup
+{
+	SDL_Window* window = nullptr;
+	zwlr_layer_surface_v1* surface = nullptr;
+	SDL_Point point{};
+	SDL_Point appliedPoint{};
+	SDL_Point size{};
+	SDL_Rect output{};
+	bool configured = false;
+	~SdlWaylandTrayPopup();
+	bool update();
+};
+
+[[nodiscard]] bool sdl_wayland_tray_popup_supported();
+[[nodiscard]] SDL_Point sdl_wayland_tray_point(SDL_Point point);
+[[nodiscard]] bool sdl_wayland_activate(SDL_Window* window, const std::string& token);
+void sdl_wayland_cleanup();
+[[nodiscard]] std::unique_ptr<SdlWaylandTrayPopup> sdl_wayland_create_tray_popup(SDL_Window* window,
+                                                                                 SDL_Point point);
 
 /* Native Wayland helpers for RAIL client interactive move/resize. */
 
