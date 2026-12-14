@@ -1671,11 +1671,9 @@ void SdlRail::syncWindowGeometry(SdlRailWindow* w)
 	/* Drop transient echo events while client geometry application is in flight. */
 	if (w->geomApplyPending())
 	{
-		/* Allow live Wayland compositor resize to advance beyond in-flight apply. A tile
-		 * keeps the compositor's size. A density change supersedes it. */
-		const bool overtaken = scaleCommitted || w->hasDensityChange() ||
-		                       (!posKnown && ((lw > vis.w) || (lh > vis.h) ||
-		                                      !railPlatformCaps().supportsMaximizedState));
+		/* Wayland resize can shrink as well as grow while an apply is in flight.
+		 * Retain the density-change path for backends that report positions. */
+		const bool overtaken = scaleCommitted || w->hasDensityChange() || !posKnown;
 		if (!overtaken)
 			return;
 		w->clearGeomApplyPending();

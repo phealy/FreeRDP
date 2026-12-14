@@ -397,7 +397,7 @@ class SdlRailWindow
 	bool _deleted = false;
 	std::vector<uint8_t> _gfxBuffer; /* owned deep-copy of the gdi surface (avoids UAF) */
 	uint32_t _gfxStride = 0;
-	uint32_t _surfaceId = 0;
+	std::optional<uint32_t> _surfaceId;
 	uint32_t _gfxW = 0;
 	uint32_t _gfxH = 0;
 	bool _hasGfx = false;
